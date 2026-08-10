@@ -6,6 +6,10 @@ RUN make build
 FROM registry.ci.openshift.org/ocp/4.21:base-rhel9
 COPY --from=builder /ingress-operator/ingress-operator /usr/bin/
 COPY manifests /manifests
+# Copy Gateway API manifests used on the current build so users can later rollback
+# changes if they want to go back to Gateway API Managed mode and need to fetch
+# the right manifests to reapply them on the cluster.
+COPY pkg/manifests/assets/gateway-api/gateway.networking.k8s.io_*.yaml /gateway-api-manifests/
 ENTRYPOINT ["/usr/bin/ingress-operator"]
 LABEL io.openshift.release.operator="true"
 LABEL io.k8s.display-name="OpenShift ingress-operator" \
