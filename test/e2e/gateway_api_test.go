@@ -15,9 +15,13 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	"github.com/openshift/api/features"
 	iov1 "github.com/openshift/api/operatoringress/v1"
+	routev1client "github.com/openshift/client-go/route/clientset/versioned"
 	operatorclient "github.com/openshift/cluster-ingress-operator/pkg/operator/client"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	util "github.com/openshift/cluster-ingress-operator/pkg/util"
+	"github.com/openshift/library-go/test/library/metrics"
+	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	condutils "k8s.io/apimachinery/pkg/api/meta"
@@ -30,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/storage/names"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 
@@ -102,6 +107,16 @@ func TestGatewayAPI(t *testing.T) {
 		t.Fatalf("error checking without olm feature gate enabled status: %v", err)
 	}
 
+	gatewayAPIManagementModeEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
+	if err != nil {
+		t.Fatalf("error checking GatewayAPIManagementMode feature gate enabled status: %v", err)
+	}
+
+	ingressesAPIExists, err := crdExists(t, apiExtensionClient, "ingresses.operator.openshift.io")
+	if err != nil {
+		t.Fatalf("error verifying if ManagementMode CRD exists: %v", err)
+	}
+
 	// Defer the cleanup of the test gateway.
 	t.Cleanup(func() {
 		testGateway := gatewayapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: testGatewayName, Namespace: operatorcontroller.DefaultOperandNamespace}}
@@ -114,7 +129,9 @@ func TestGatewayAPI(t *testing.T) {
 		// TODO: Uninstall OSSM after test is completed.
 	})
 
-	t.Run("testGatewayAPIResources", testGatewayAPIResources)
+	if !gatewayAPIManagementModeEnabled {
+		t.Run("testGatewayAPIResources", testGatewayAPIResources)
+	}
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
 	if gatewayAPIWithoutOLMEnabled {
@@ -127,10 +144,21 @@ func TestGatewayAPI(t *testing.T) {
 	t.Run("testGatewayAPIDNSListenerWithNoHostname", testGatewayAPIDNSListenerWithNoHostname)
 	t.Run("testGatewayAPIInfrastructureAnnotations", testGatewayAPIInfrastructureAnnotations)
 	t.Run("testGatewayAPIInternalLoadBalancer", testGatewayAPIInternalLoadBalancer)
-	t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
+	if !gatewayAPIManagementModeEnabled {
+		t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
+	}
 	t.Run("testGatewayAPIRBAC", testGatewayAPIRBAC)
-	t.Run("testOperatorDegradedCondition", testOperatorDegradedCondition)
+	if !gatewayAPIManagementModeEnabled {
+		t.Run("testOperatorDegradedCondition", testOperatorDegradedCondition)
+	}
 	t.Run("testGatewayOpenshiftConditions", testGatewayOpenshiftConditions)
+	if gatewayAPIManagementModeEnabled && ingressesAPIExists {
+		t.Run("testGatewayAPIManagementModeDefault", testGatewayAPIManagementModeDefault)
+		t.Run("testGatewayAPIManagementModeMetrics", testGatewayAPIManagementModeMetrics)
+		t.Run("testGatewayAPIManagementModeCRDCompliance", testGatewayAPIManagementModeCRDCompliance)
+		t.Run("testGatewayAPIManagementModeUnmanaged", testGatewayAPIManagementModeUnmanaged)
+		t.Run("testGatewayAPIManagementModeTakeover", testGatewayAPIManagementModeTakeover)
+	}
 	if gatewayAPIWithoutOLMEnabled {
 		t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
 	}
@@ -1588,4 +1616,47 @@ func ensureGatewayObjectSuccess(t *testing.T, ns *corev1.Namespace) []string {
 	}
 
 	return errs
+}
+
+func createPrometheusClient(t *testing.T) prometheusv1.API {
+	t.Helper()
+	kubeConfig, err := config.GetConfig()
+	if err != nil {
+		t.Fatalf("failed to get kube config: %v", err)
+	}
+	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
+	if err != nil {
+		t.Fatalf("failed to create kube client: %v", err)
+	}
+	routeClient, err := routev1client.NewForConfig(kubeConfig)
+	if err != nil {
+		t.Fatalf("failed to create route client: %v", err)
+	}
+	prometheusClient, err := metrics.NewPrometheusClient(t.Context(), kubeClient, routeClient)
+	if err != nil {
+		t.Fatalf("failed to create Prometheus client: %v", err)
+	}
+	return prometheusClient
+}
+
+func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expected float64, msg string) {
+	t.Helper()
+	assert.Eventually(t, func() bool {
+		result, _, err := client.Query(t.Context(), query, time.Now())
+		if err != nil {
+			t.Logf("failed to query Prometheus: %v", err)
+			return false
+		}
+		vector, ok := result.(model.Vector)
+		if !ok {
+			t.Logf("unexpected result type: %T", result)
+			return false
+		}
+		if len(vector) == 0 {
+			t.Logf("metric not yet available (empty vector)")
+			return false
+		}
+		t.Logf("metric found: labels=%v value=%v", vector[0].Metric, vector[0].Value)
+		return float64(vector[0].Value) == expected
+	}, 2*time.Minute, 5*time.Second, msg)
 }
