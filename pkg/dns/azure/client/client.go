@@ -10,7 +10,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/privatedns/armprivatedns"
 	"github.com/Azure/go-autorest/autorest/azure"
 	"github.com/Azure/go-autorest/autorest/to"
-	"github.com/pkg/errors"
+	pkgerrors "github.com/pkg/errors"
 )
 
 // userAgent is the User-Agent identifier for the Cluster Ingress Operator.
@@ -82,16 +82,16 @@ type dnsClient struct {
 func New(config Config) (DNSClient, error) {
 	credential, err := getAzureCredentials(config)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get azure credentials")
+		return nil, pkgerrors.Wrap(err, "failed to get azure credentials")
 	}
 	rsc, err := newRecordSetClient(config, credential)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create recordSetClient")
+		return nil, pkgerrors.Wrap(err, "failed to create recordSetClient")
 	}
 
 	prsc, err := newPrivateRecordSetClient(config, credential)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create privateRecordSetClient")
+		return nil, pkgerrors.Wrap(err, "failed to create privateRecordSetClient")
 	}
 
 	return &dnsClient{recordSetClient: rsc, privateRecordSetClient: prsc}, nil
@@ -104,7 +104,7 @@ func (c *dnsClient) Put(ctx context.Context, zone Zone, rs RecordSet, metadata m
 	case "Microsoft.Network/dnszones":
 		return c.recordSetClient.Put(ctx, zone, rs, metadata)
 	default:
-		return errors.Errorf("unsupported Zone provider %s", zone.Provider)
+		return pkgerrors.Errorf("unsupported Zone provider %s", zone.Provider)
 	}
 }
 
@@ -115,7 +115,7 @@ func (c *dnsClient) Delete(ctx context.Context, zone Zone, rs RecordSet) error {
 	case "Microsoft.Network/dnszones":
 		return c.recordSetClient.Delete(ctx, zone, rs)
 	default:
-		return errors.Errorf("unsupported Zone provider %s", zone.Provider)
+		return pkgerrors.Errorf("unsupported Zone provider %s", zone.Provider)
 	}
 }
 
@@ -142,7 +142,7 @@ func newRecordSetClient(config Config, credential azcore.TokenCredential) (*reco
 func (c *recordSetClient) Put(ctx context.Context, zone Zone, rs RecordSet, metadata map[string]*string) error {
 	recordType, err := publicRecordType(rs.Type)
 	if err != nil {
-		return errors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	properties := &armdns.RecordSetProperties{
 		TTL:      &rs.TTL,
@@ -161,7 +161,7 @@ func (c *recordSetClient) Put(ctx context.Context, zone Zone, rs RecordSet, meta
 	}
 	_, err = c.client.CreateOrUpdate(ctx, zone.ResourceGroup, zone.Name, rs.Name, recordType, armdns.RecordSet{Properties: properties}, nil)
 	if err != nil {
-		return errors.Wrapf(err, "failed to update dns %s record: %s.%s", rs.Type, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to update dns %s record: %s.%s", rs.Type, rs.Name, zone.Name)
 	}
 	return nil
 }
@@ -169,11 +169,11 @@ func (c *recordSetClient) Put(ctx context.Context, zone Zone, rs RecordSet, meta
 func (c *recordSetClient) Delete(ctx context.Context, zone Zone, rs RecordSet) error {
 	recordType, err := publicRecordType(rs.Type)
 	if err != nil {
-		return errors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	_, err = c.client.Delete(ctx, zone.ResourceGroup, zone.Name, rs.Name, recordType, nil)
 	if err != nil {
-		return errors.Wrapf(err, "failed to delete dns %s record: %s.%s", rs.Type, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", rs.Type, rs.Name, zone.Name)
 	}
 	return nil
 }
@@ -201,7 +201,7 @@ func newPrivateRecordSetClient(config Config, credential azcore.TokenCredential)
 func (c *privateRecordSetClient) Put(ctx context.Context, zone Zone, rs RecordSet, metadata map[string]*string) error {
 	recordType, err := privateRecordType(rs.Type)
 	if err != nil {
-		return errors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	properties := &armprivatedns.RecordSetProperties{
 		TTL:      &rs.TTL,
@@ -221,7 +221,7 @@ func (c *privateRecordSetClient) Put(ctx context.Context, zone Zone, rs RecordSe
 
 	_, err = c.client.CreateOrUpdate(ctx, zone.ResourceGroup, zone.Name, recordType, rs.Name, armprivatedns.RecordSet{Properties: properties}, nil)
 	if err != nil {
-		return errors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to update dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 
 	return nil
@@ -230,11 +230,11 @@ func (c *privateRecordSetClient) Put(ctx context.Context, zone Zone, rs RecordSe
 func (c *privateRecordSetClient) Delete(ctx context.Context, zone Zone, rs RecordSet) error {
 	recordType, err := privateRecordType(rs.Type)
 	if err != nil {
-		return errors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	_, err = c.client.Delete(ctx, zone.ResourceGroup, zone.Name, recordType, rs.Name, nil)
 	if err != nil {
-		return errors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
+		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	return nil
 }
@@ -248,7 +248,7 @@ func publicRecordType(t RecordType) (armdns.RecordType, error) {
 	case RecordTypeAAAA:
 		return armdns.RecordTypeAAAA, nil
 	default:
-		return "", errors.Errorf("unsupported record type %q", t)
+		return "", pkgerrors.Errorf("unsupported record type %q", t)
 	}
 }
 
@@ -261,6 +261,6 @@ func privateRecordType(t RecordType) (armprivatedns.RecordType, error) {
 	case RecordTypeAAAA:
 		return armprivatedns.RecordTypeAAAA, nil
 	default:
-		return "", errors.Errorf("unsupported record type %q", t)
+		return "", pkgerrors.Errorf("unsupported record type %q", t)
 	}
 }
