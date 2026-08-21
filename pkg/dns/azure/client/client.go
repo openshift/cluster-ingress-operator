@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -173,6 +175,10 @@ func (c *recordSetClient) Delete(ctx context.Context, zone Zone, rs RecordSet) e
 	}
 	_, err = c.client.Delete(ctx, zone.ResourceGroup, zone.Name, rs.Name, recordType, nil)
 	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return nil
+		}
 		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", rs.Type, rs.Name, zone.Name)
 	}
 	return nil
@@ -234,6 +240,10 @@ func (c *privateRecordSetClient) Delete(ctx context.Context, zone Zone, rs Recor
 	}
 	_, err = c.client.Delete(ctx, zone.ResourceGroup, zone.Name, recordType, rs.Name, nil)
 	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return nil
+		}
 		return pkgerrors.Wrapf(err, "failed to delete dns %s record: %s.%s", recordType, rs.Name, zone.Name)
 	}
 	return nil
