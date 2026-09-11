@@ -218,12 +218,13 @@ type Config struct {
 type reconciler struct {
 	config Config
 
-	client             client.Client
-	cache              cache.Cache
-	recorder           record.EventRecorder
-	fieldIndexer       client.FieldIndexer
-	mu                 sync.Mutex
-	controllersStarted bool
+	client              client.Client
+	cache               cache.Cache
+	recorder            record.EventRecorder
+	fieldIndexer        client.FieldIndexer
+	mu                  sync.Mutex
+	gatewayClassIndexed bool
+	controllersStarted  bool
 
 	// dependentsBlockedLogged tracks whether we have already logged that
 	// dependent controllers are blocked, so that steady-state reconciles
@@ -492,9 +493,10 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	return reconcile.Result{}, nil
 }
 
-// ensureDependentControllers indexes GatewayClass resources and starts
-// dependent controllers exactly once. Returns an error if the GatewayClass
-// field indexer cannot be created, allowing the caller to retry.
+// ensureDependentControllers creates the required Gateway API field index.
+// gatewayClassIndexed records a successful registration, so later reconciles
+// retry only an unset registration and never register the index twice.
+// Dependent controllers start exactly once after the index is registered.
 func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -503,19 +505,22 @@ func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 		return nil
 	}
 
-	// Index gateway classes based on their spec.controllerName
-	if err := r.fieldIndexer.IndexField(
-		context.Background(),
-		&gatewayapiv1.GatewayClass{},
-		operatorcontroller.GatewayClassIndexFieldName,
-		client.IndexerFunc(func(o client.Object) []string {
-			gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
-			if !ok {
-				return []string{}
-			}
-			return []string{string(gatewayclass.Spec.ControllerName)}
-		})); err != nil {
-		return fmt.Errorf("failed to add field indexer: %w", err)
+	if !r.gatewayClassIndexed {
+		// Index gateway classes based on their spec.controllerName.
+		if err := r.fieldIndexer.IndexField(
+			ctx,
+			&gatewayapiv1.GatewayClass{},
+			operatorcontroller.GatewayClassIndexFieldName,
+			client.IndexerFunc(func(o client.Object) []string {
+				gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
+				if !ok {
+					return []string{}
+				}
+				return []string{string(gatewayclass.Spec.ControllerName)}
+			})); err != nil {
+			return fmt.Errorf("failed to add field indexer: %w", err)
+		}
+		r.gatewayClassIndexed = true
 	}
 	for i := range r.config.DependentControllers {
 		c := &r.config.DependentControllers[i]
