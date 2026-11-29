@@ -92,7 +92,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		}
 
 		icDomain := icName + "." + baseDomain()
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 
 		g.By("1. Create one custom ingresscontroller")
 		err = testutil.CreateIC(ctx, dynamicClient, icName, icDomain, testutil.WithNodePort())
@@ -139,8 +141,12 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 
 		icDomain := icName + "." + baseDomain()
 		routeHost := srvName + "." + icDomain
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
-		defer testutil.CleanupTestNamespace(ctx, kubeClient, testNS, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
+		defer func(name string) {
+			o.Expect(testutil.CleanupTestNamespace(ctx, kubeClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up namespace %s", name)
+		}(testNS)
 
 		g.By("1. Create one custom ingresscontroller")
 		err := testutil.CreateTestNamespace(ctx, kubeClient, testNS)
@@ -193,8 +199,12 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 
 		icDomain := icName + "." + baseDomain()
 		routeHost := srvName + "." + icDomain
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
-		defer testutil.CleanupTestNamespace(ctx, kubeClient, testNS, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
+		defer func(name string) {
+			o.Expect(testutil.CleanupTestNamespace(ctx, kubeClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up namespace %s", name)
+		}(testNS)
 
 		g.By("1. Create one custom ingresscontroller")
 		err := testutil.CreateTestNamespace(ctx, kubeClient, testNS)
@@ -251,7 +261,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		)
 
 		icDomain := icName + "." + baseDomain()
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 
 		g.By("1. Create a custom ingresscontroller")
 		err := testutil.CreateIC(ctx, dynamicClient, icName, icDomain, testutil.WithNodePort())
@@ -294,8 +306,12 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		)
 
 		icDomain := icName + "." + baseDomain()
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
-		defer testutil.CleanupTestNamespace(ctx, kubeClient, testNS, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
+		defer func(name string) {
+			o.Expect(testutil.CleanupTestNamespace(ctx, kubeClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up namespace %s", name)
+		}(testNS)
 
 		g.By("1. Create one custom ingresscontroller")
 		err := testutil.CreateTestNamespace(ctx, kubeClient, testNS)
@@ -383,9 +399,13 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		)
 
 		icDomain := icName + "." + baseDomain()
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 		for _, p := range projects {
-			defer testutil.CleanupTestNamespace(ctx, kubeClient, p, g.GinkgoWriter)
+			defer func(name string) {
+				o.Expect(testutil.CleanupTestNamespace(ctx, kubeClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up namespace %s", name)
+			}(p)
 		}
 
 		g.By("1. Create one custom ingresscontroller")
@@ -474,7 +494,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 			tlsSecretName = "custom-cert-62530"
 		)
 
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 		defer testutil.CleanupSecret(ctx, kubeClient, testutil.IngressNamespace, tlsSecretName, g.GinkgoWriter)
 
 		g.By("1. Create a CA and a user certificate for the router")
@@ -528,7 +550,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 			g.Skip("Test cases should be run on AWS cluster, skip for other platforms!!")
 		}
 
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 
 		g.By("1. Create a custom ingress controller")
 		err = testutil.CreateIC(ctx, dynamicClient, icName, "63832.test.com", testutil.WithCLB())
@@ -648,8 +672,12 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		}
 
 		g.By("7. Create two custom ingresscontrollers")
-		defer testutil.CleanupIC(ctx, dynamicClient, icExternal, g.GinkgoWriter)
-		defer testutil.CleanupIC(ctx, dynamicClient, icCLB, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icExternal)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icCLB)
 		err = testutil.CreateIC(ctx, dynamicClient, icExternal, icExternal+"."+baseDomain(), testutil.WithExternalLB())
 		o.Expect(err).NotTo(o.HaveOccurred())
 		err = testutil.CreateIC(ctx, dynamicClient, icCLB, icCLB+"."+baseDomain(), testutil.WithCLB())
@@ -728,7 +756,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 
 		g.By("2. Create a ingresscontroller for OCPBUGS-35027")
 		icName35027 := "bug35027"
-		defer testutil.CleanupIC(ctx, dynamicClient, icName35027, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName35027)
 		err = testutil.CreateIC(ctx, dynamicClient, icName35027, icName35027+"."+baseDomain(), testutil.WithPrivateLB(), testutil.WithClientTLS(cmName))
 		o.Expect(err).NotTo(o.HaveOccurred())
 
@@ -764,7 +794,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		// OCPBUGS-35454
 		g.By("5. Create the custom ingress controller for OCPBUGS-35454")
 		icName35454 := "bug35454"
-		defer testutil.CleanupIC(ctx, dynamicClient, icName35454, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName35454)
 		err = testutil.CreateIC(ctx, dynamicClient, icName35454, icName35454+"."+baseDomain(), testutil.WithHostNetwork(22080, 22443, 22936))
 		o.Expect(err).NotTo(o.HaveOccurred())
 		err = testutil.WaitForICAvailable(ctx, dynamicClient, icName35454, testutil.LongTimeout)
@@ -942,10 +974,14 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(strings.Contains(logs, "updated internal service")).NotTo(o.BeTrue())
 
 		g.By("2. Create two custom ingresscontrollers for OCPBUGS-34757")
-		defer testutil.CleanupIC(ctx, dynamicClient, ic34757one, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(ic34757one)
 		err = testutil.CreateIC(ctx, dynamicClient, ic34757one, ic34757one+"."+baseDomain(), testutil.WithNodePort())
 		o.Expect(err).NotTo(o.HaveOccurred())
-		defer testutil.CleanupIC(ctx, dynamicClient, ic34757two, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(ic34757two)
 		err = testutil.CreateIC(ctx, dynamicClient, ic34757two, ic34757two+"."+baseDomain(), testutil.WithPrivateLB())
 		o.Expect(err).NotTo(o.HaveOccurred())
 		err = testutil.WaitForICAvailable(ctx, dynamicClient, ic34757one, testutil.LongTimeout)
@@ -974,10 +1010,14 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 
 		// OCPBUGS-34888
 		g.By("5. Create two custom ingresscontrollers for OCPBUGS-34888")
-		defer testutil.CleanupIC(ctx, dynamicClient, ic34888one, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(ic34888one)
 		err = testutil.CreateIC(ctx, dynamicClient, ic34888one, ic34888one+"."+baseDomain(), testutil.WithHostNetwork(10080, 10443, 10936))
 		o.Expect(err).NotTo(o.HaveOccurred())
-		defer testutil.CleanupIC(ctx, dynamicClient, ic34888two, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(ic34888two)
 		err = testutil.CreateIC(ctx, dynamicClient, ic34888two, ic34888two+"."+baseDomain(), testutil.WithHostNetwork(11080, 11443, 11936))
 		o.Expect(err).NotTo(o.HaveOccurred())
 		err = testutil.WaitForICAvailable(ctx, dynamicClient, ic34888one, testutil.LongTimeout)
@@ -1057,7 +1097,9 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(err).NotTo(o.HaveOccurred())
 
 		g.By("3. Create the custom ingresscontroller for the testing")
-		defer testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)
+		defer func(name string) {
+			o.Expect(testutil.CleanupIC(ctx, dynamicClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", name)
+		}(icName)
 		err = testutil.CreateIC(ctx, dynamicClient, icName, icName+"."+baseDomain(), testutil.WithNodePort(), testutil.WithDefaultCertificate(tlsSecretName))
 		o.Expect(err).NotTo(o.HaveOccurred())
 		err = testutil.WaitForICAvailable(ctx, dynamicClient, icName, testutil.LongTimeout)

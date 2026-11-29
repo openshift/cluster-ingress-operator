@@ -183,14 +183,33 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router][apigroup:con
 
 		ec2Client, err := testutil.NewEC2Client(ctx)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to create EC2 client")
-		firstEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(publicSubnets))
+
+		// Keep both EIP sets and the router on the same small subnet set. With
+		// two EIPs per subnet, two subnets stay within the default AWS quota of
+		// five; fall back to one subnet when even that smaller demand is too high.
+		selectedSubnets := publicSubnets
+		if len(selectedSubnets) > 2 {
+			selectedSubnets = selectedSubnets[:2]
+		}
+		hasCapacity, capacityMessage, err := testutil.HasElasticIPCapacity(ctx, ec2Client, 2*len(selectedSubnets))
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to check AWS Elastic IP quota")
+		if !hasCapacity && len(selectedSubnets) > 1 {
+			selectedSubnets = selectedSubnets[:1]
+			hasCapacity, capacityMessage, err = testutil.HasElasticIPCapacity(ctx, ec2Client, 2*len(selectedSubnets))
+			o.Expect(err).NotTo(o.HaveOccurred(), "failed to check AWS Elastic IP quota for one subnet")
+		}
+		if !hasCapacity {
+			g.Skip(capacityMessage)
+		}
+
+		firstEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(selectedSubnets))
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), testutil.LongTimeout)
 			defer cancel()
 			o.Expect(testutil.ReleaseElasticIPs(cleanupCtx, ec2Client, firstEIPs, g.GinkgoWriter)).To(o.Succeed(), "failed to release first Elastic IP allocation set for ingresscontroller %s", icName)
 		}()
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to allocate first set of Elastic IPs for ingresscontroller %s", icName)
-		secondEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(publicSubnets))
+		secondEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(selectedSubnets))
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), testutil.LongTimeout)
 			defer cancel()
@@ -207,7 +226,7 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router][apigroup:con
 		o.Expect(testutil.WaitForICConditions(ctx, dynamicClient, icName, map[string]string{"Available": "True"}, testutil.LongTimeout)).To(o.Succeed(), "ingresscontroller %s did not become available", icName)
 
 		g.By("Patch the IngressController with the first set of Elastic IPs")
-		subnets := fmt.Sprintf(`"subnets":{"ids":null,"names":[%s]}`, testutil.QuoteJoin(publicSubnets))
+		subnets := fmt.Sprintf(`"subnets":{"ids":null,"names":[%s]}`, testutil.QuoteJoin(selectedSubnets))
 		patch := fmt.Sprintf(`{"spec":{"endpointPublishingStrategy":{"loadBalancer":{"providerParameters":{"type":"AWS","aws":{"type":"NLB","networkLoadBalancer":{%s,"eipAllocations":[%s]}}}}}}}`, subnets, testutil.QuoteJoin(firstEIPs))
 		o.Expect(testutil.PatchICMerge(ctx, dynamicClient, icName, patch)).To(o.Succeed(), "failed to patch ingresscontroller %s", icName)
 		o.Expect(testutil.WaitForICConditions(ctx, dynamicClient, icName, map[string]string{"Available": "True", "Progressing": "True", "Degraded": "False"}, testutil.DefaultTimeout)).To(o.Succeed(), "ingresscontroller %s did not enter the expected progressing state", icName)
