@@ -1938,7 +1938,11 @@ func TestReconcile_RestartInSteadyStateUnmanaged_SkipsTransitionOps(t *testing.T
 
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithRuntimeObjects(ingressObj, &configv1.ClusterOperator{ObjectMeta: metav1.ObjectMeta{Name: "ingress"}}).
+		WithRuntimeObjects(
+			ingressObj,
+			&configv1.ClusterOperator{ObjectMeta: metav1.ObjectMeta{Name: "ingress"}},
+			&apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "gatewayclasses.gateway.networking.k8s.io"}},
+		).
 		WithStatusSubresource(ingressObj.DeepCopy()).
 		WithIndex(&apiextensionsv1.CustomResourceDefinition{}, gatewayAPICRDIndexFieldName, client.IndexerFunc(func(client.Object) []string {
 			return []string{}
@@ -1963,6 +1967,8 @@ func TestReconcile_RestartInSteadyStateUnmanaged_SkipsTransitionOps(t *testing.T
 
 	_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}})
 	assert.NoError(t, err)
+	assert.True(t, r.gatewayClassIndexed,
+		"the GatewayClass index must be registered in Unmanaged mode")
 	assert.False(t, uninstaller.called, "an already-completed Unmanaged transition must not be repeated after restart")
 	assert.False(t, modeAccessor.GetTransitionState().InProgress, "restart must not create a synthetic mode transition")
 }

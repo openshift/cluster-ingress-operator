@@ -626,8 +626,9 @@ func TestReconcile_AdoptsExistingVAP(t *testing.T) {
 	informer := informertest.FakeInformers{Scheme: scheme}
 	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
 	r := &reconciler{
-		client: cl,
-		cache:  fakeCache,
+		client:       cl,
+		cache:        fakeCache,
+		fieldIndexer: FakeIndexer{},
 	}
 
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}

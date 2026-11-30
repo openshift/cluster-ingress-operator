@@ -309,6 +309,12 @@ func (r *reconciler) setTransitionError(modeChanged bool, target operatorv1.Gate
 func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	log.Info("reconciling", "request", request)
 
+	// Register the index regardless of mode because other controllers
+	// may use it while dependent controllers are not allowed.
+	if err := r.ensureGatewayClassIndex(ctx); err != nil {
+		log.Info("GatewayClass index not ready, will retry", "error", err)
+	}
+
 	if r.managementModeEnabled() {
 		// Read the Ingress CR exactly once for the entire gate-ON
 		// path so that VAP transition, status, and ShouldManageCRDs
@@ -440,10 +446,15 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		if !alreadyLogged {
 			log.Info("management mode does not allow dependent controllers yet")
 		}
-		// No requeue: the Ingress CR, Gateway API CRD, VAP/binding, and
-		// ClusterRole watches all map back to this reconciler, so a
-		// change to any of them (e.g. mode flipping back to Managed, or
-		// CRDs becoming compliant) will trigger a fresh reconcile.
+		// The Ingress CR, Gateway API CRD, VAP/binding, and ClusterRole
+		// watches all map back to this reconciler, so a change to any of
+		// them (e.g. mode flipping back to Managed, or CRDs becoming
+		// compliant) will trigger a fresh reconcile. Requeue only while
+		// the index is unset so a transient registration failure does
+		// not leave it unregistered.
+		if !r.gatewayClassIndexed {
+			return reconcile.Result{RequeueAfter: 10 * time.Second}, nil
+		}
 		return reconcile.Result{}, nil
 	}
 	r.mu.Lock()
@@ -480,6 +491,29 @@ func (r *reconciler) ensureManagedResources(ctx context.Context) error {
 	return r.ensureGatewayAPIRBAC(ctx)
 }
 
+// ensureGatewayClassIndex registers the GatewayClass field index if needed.
+func (r *reconciler) ensureGatewayClassIndex(ctx context.Context) error {
+	if r.gatewayClassIndexed {
+		return nil
+	}
+	// Index gateway classes based on their spec.controllerName.
+	if err := r.fieldIndexer.IndexField(
+		ctx,
+		&gatewayapiv1.GatewayClass{},
+		operatorcontroller.GatewayClassIndexFieldName,
+		func(o client.Object) []string {
+			gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
+			if !ok {
+				return []string{}
+			}
+			return []string{string(gatewayclass.Spec.ControllerName)}
+		}); err != nil {
+		return fmt.Errorf("failed to add field indexer: %w", err)
+	}
+	r.gatewayClassIndexed = true
+	return nil
+}
+
 // ensureDependentControllers creates the required Gateway API field indexes.
 // gatewayClassIndexed records successful registrations, so later
 // reconciles retry only unset registrations after a partial failure.
@@ -492,23 +526,10 @@ func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 		return nil
 	}
 
-	if !r.gatewayClassIndexed {
-		// Index gateway classes based on their spec.controllerName.
-		if err := r.fieldIndexer.IndexField(
-			ctx,
-			&gatewayapiv1.GatewayClass{},
-			operatorcontroller.GatewayClassIndexFieldName,
-			client.IndexerFunc(func(o client.Object) []string {
-				gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
-				if !ok {
-					return []string{}
-				}
-				return []string{string(gatewayclass.Spec.ControllerName)}
-			})); err != nil {
-			return fmt.Errorf("failed to add field indexer: %w", err)
-		}
-		r.gatewayClassIndexed = true
+	if err := r.ensureGatewayClassIndex(ctx); err != nil {
+		return err
 	}
+
 	for i := range r.config.DependentControllers {
 		c := &r.config.DependentControllers[i]
 		go func() {
