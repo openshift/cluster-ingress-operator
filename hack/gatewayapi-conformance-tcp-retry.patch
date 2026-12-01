@@ -1,0 +1,85 @@
+diff --git a/conformance/tests/tcproute-multiple-routes-attachment.go b/conformance/tests/tcproute-multiple-routes-attachment.go
+index 0b58e575..f4b49c55 100644
+--- a/conformance/tests/tcproute-multiple-routes-attachment.go
++++ b/conformance/tests/tcproute-multiple-routes-attachment.go
+@@ -134,10 +134,8 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
+ 			// never selected. A single request can hit the older backend by
+ 			// chance even if both routes were attached, so repeated sampling
+ 			// strengthens the guarantee that only the oldest route is bound.
+-			const (
+-				sampleCount   = 100
+-				perReqTimeout = 5 * time.Second
+-			)
++			const sampleCount = 100
++			perReqTimeout := suite.TimeoutConfig.MaxTimeToConsistency
+ 			const olderBackendPrefix = "tcp-attach-backend-1-"
+ 			const newerBackendPrefix = "tcp-attach-backend-2-"
+ 
+diff --git a/conformance/tests/tcproute-weighted-routing.go b/conformance/tests/tcproute-weighted-routing.go
+index e037a287..0ce06456 100644
+--- a/conformance/tests/tcproute-weighted-routing.go
++++ b/conformance/tests/tcproute-weighted-routing.go
+@@ -18,6 +18,7 @@ package tests
+ 
+ import (
+ 	"testing"
++	"time"
+ 
+ 	"k8s.io/apimachinery/pkg/types"
+ 
+@@ -63,8 +64,9 @@ var TCPRouteWeightedRouting = confsuite.ConformanceTest{
+ 			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig.DefaultPollInterval, suite.TimeoutConfig.MaxTimeToConsistency, gwAddr)
+ 			tcp.ExpectEchoResponse(t, suite.TimeoutConfig, gwAddr)
+ 
++			const echoSampleTimeout = time.Second
+ 			sender := weight.NewFunctionBasedSender(func() (string, error) {
+-				return tcp.EchoSendOnce(t.Context(), gwAddr, suite.TimeoutConfig.RequestTimeout)
++				return tcp.EchoSendOnce(t.Context(), gwAddr, echoSampleTimeout)
+ 			})
+ 
+ 			for i := range weight.MaxTestRetries {
+diff --git a/conformance/utils/tcp/tcp.go b/conformance/utils/tcp/tcp.go
+index 6bc8c857..8c970431 100644
+--- a/conformance/utils/tcp/tcp.go
++++ b/conformance/utils/tcp/tcp.go
+@@ -167,15 +167,35 @@ func assertTestMessage(t *testing.T, payload *tcpserver.TCPAssertions, expected
+ // tcpserver TEST handshake, and returns the pod name from the JSON envelope.
+ // It is intended for tests that need to attribute a single response to a
+ // specific backend Pod (for example, weighted routing).
++//
++// Connection establishment is retried until the timeout budget is exhausted.
++// A Gateway that exposes a hostname (for example an AWS LoadBalancer DNS name)
++// can be temporarily unresolvable from cluster DNS even after the Gateway has
++// already served traffic, because the negative lookup is cached; such a
++// failure says nothing about routing, so it must not be reported as one. The
++// TEST request itself is still sent exactly once, on the connection that
++// eventually succeeds.
+ func EchoSendOnce(ctx context.Context, gwAddr string, timeout time.Duration) (string, error) {
+-	var dialer net.Dialer
+-	conn, err := dialer.DialContext(ctx, "tcp", gwAddr)
+-	if err != nil {
+-		return "", fmt.Errorf("dialing TCP %s: %w", gwAddr, err)
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	dialer := net.Dialer{}
++	var conn net.Conn
++	var err error
++	for {
++		if conn, err = dialer.DialContext(ctx, "tcp", gwAddr); err == nil {
++			break
++		}
++		select {
++		case <-ctx.Done():
++			return "", fmt.Errorf("dialing TCP %s (after %v): %w", gwAddr, timeout, err)
++		case <-time.After(250 * time.Millisecond):
++		}
+ 	}
+ 	defer conn.Close()
+ 
+-	if err = conn.SetDeadline(time.Now().Add(timeout)); err != nil {
++	deadline, _ := ctx.Deadline()
++	if err = conn.SetDeadline(deadline); err != nil {
+ 		return "", fmt.Errorf("setting TCP deadline: %w", err)
+ 	}
+ 
