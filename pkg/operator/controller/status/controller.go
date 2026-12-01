@@ -685,15 +685,17 @@ func (r *reconciler) getOperatorState(ctx context.Context, ingressNamespace, can
 		}
 	}
 
-	gatewayClassList := gatewayapiv1.GatewayClassList{}
-	if err := r.cache.List(ctx, &gatewayClassList, client.MatchingFields{
-		operatorcontroller.GatewayClassIndexFieldName: operatorcontroller.OpenShiftGatewayClassControllerName,
-	}); err != nil {
-		return state, fmt.Errorf("failed to list gateway classes: %w", err)
+	if !useSailLibrary {
+		gatewayClassList := gatewayapiv1.GatewayClassList{}
+		if err := r.cache.List(ctx, &gatewayClassList, client.MatchingFields{
+			operatorcontroller.GatewayClassIndexFieldName: operatorcontroller.OpenShiftGatewayClassControllerName,
+		}); err != nil {
+			return state, fmt.Errorf("failed to list gateway classes: %w", err)
+		}
+		// If one or more gateway classes have ControllerName=operatorcontroller.OpenShiftGatewayClassControllerName,
+		// the ingress operator should try to install OSSM.
+		state.shouldInstallOSSM = (len(gatewayClassList.Items) > 0)
 	}
-	// If one or more gateway classes have ControllerName=operatorcontroller.OpenShiftGatewayClassControllerName,
-	// the ingress operator should try to install OSSM.
-	state.shouldInstallOSSM = (len(gatewayClassList.Items) > 0)
 
 	if r.config.ModeAccessor != nil {
 		state.modeTransition = r.config.ModeAccessor.GetTransitionState()
