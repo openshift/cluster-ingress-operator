@@ -73,20 +73,96 @@ fi
 # Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s to converge to passing.
 sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.go
 
-# Features NOT claimed in SUPPORTED_FEATURES (tests auto-skipped):
-# - GatewayStaticAddresses: we don't support specific address pool configuration (https://redhat.atlassian.net/browse/NE-2416).
-# - GatewayBackendClientCertificate, GatewayHTTPSListenerDetectMisdirectedRequests:
-#   not supported by Istio 1.31.1 (https://github.com/istio/istio/blob/1.31.1/pilot/pkg/config/kube/gateway/supported_features.go#L22).
-# - HTTPRouteRetry, HTTPRouteRetryBackendTimeout, HTTPRouteRetryConnectionError: retry is
-#   not part of the Gateway API v1.6.x standard-channel HTTPRoute schema installed here;
-#   it exists only in the experimental channel. With strict validation the API server
-#   rejects spec.rules[N].retry as an unknown field; otherwise the field may be pruned.
-#   Retry is in the standard channel by Gateway API v1.7.0.
-# - UDPRoute: the UDPRoute conformance tests are part of the GATEWAY-UDP profile,
-#   which is not run because the OpenShift Gateway API implementation does not
-#   support UDPRoute; the operator configures Istio to ignore udproutes
-#   (see PILOT_IGNORE_RESOURCES in pkg/operator/controller/gatewayclass/istio_olm.go).
-SUPPORTED_FEATURES="BackendTLSPolicy,BackendTLSPolicySANValidation,Gateway,GatewayAddressEmpty,GatewayFrontendClientCertificateValidation,GatewayFrontendClientCertificateValidationInsecureFallback,GatewayHTTPListenerIsolation,GatewayInfrastructure,GatewayPort8080,GRPCRoute,HTTPRoute,HTTPRoute303RedirectStatusCode,HTTPRoute307RedirectStatusCode,HTTPRoute308RedirectStatusCode,HTTPRouteBackendProtocolH2C,HTTPRouteBackendProtocolWebSocket,HTTPRouteBackendRequestHeaderModification,HTTPRouteBackendTimeout,HTTPRouteCORS,HTTPRouteDestinationPortMatching,HTTPRouteHostRewrite,HTTPRouteMethodMatching,HTTPRouteNamedRouteRule,HTTPRouteParentRefPort,HTTPRoutePathRedirect,HTTPRoutePathRewrite,HTTPRoutePortRedirect,HTTPRouteQueryParamMatching,HTTPRouteRequestMirror,HTTPRouteRequestMultipleMirrors,HTTPRouteRequestPercentageMirror,HTTPRouteRequestTimeout,HTTPRouteResponseHeaderModification,HTTPRouteSchemeRedirect,ReferenceGrant,TLSRoute,TLSRouteModeMixed,TLSRouteModeTerminate,ListenerSet,TCPRoute"
+# Supported and unsupported features for the conformance run.  Every Gateway
+# API feature used by a conformance test needs to appear in either list.
+SUPPORTED_FEATURES=(
+    BackendTLSPolicy
+    BackendTLSPolicySANValidation
+    Gateway
+    GatewayAddressEmpty
+    GatewayFrontendClientCertificateValidation
+    GatewayFrontendClientCertificateValidationInsecureFallback
+    GatewayHTTPListenerIsolation
+    GatewayInfrastructure
+    GatewayPort8080
+    GRPCRoute
+    HTTPRoute
+    HTTPRoute303RedirectStatusCode
+    HTTPRoute307RedirectStatusCode
+    HTTPRoute308RedirectStatusCode
+    HTTPRouteBackendProtocolH2C
+    HTTPRouteBackendProtocolWebSocket
+    HTTPRouteBackendRequestHeaderModification
+    HTTPRouteBackendTimeout
+    HTTPRouteCORS
+    HTTPRouteDestinationPortMatching
+    HTTPRouteHostRewrite
+    HTTPRouteMethodMatching
+    HTTPRouteNamedRouteRule
+    HTTPRouteParentRefPort
+    HTTPRoutePathRedirect
+    HTTPRoutePathRewrite
+    HTTPRoutePortRedirect
+    HTTPRouteQueryParamMatching
+    HTTPRouteRequestMirror
+    HTTPRouteRequestMultipleMirrors
+    HTTPRouteRequestPercentageMirror
+    HTTPRouteRequestTimeout
+    HTTPRouteResponseHeaderModification
+    HTTPRouteSchemeRedirect
+    ReferenceGrant
+    TLSRoute
+    TLSRouteModeMixed
+    TLSRouteModeTerminate
+    ListenerSet
+    TCPRoute
+)
+SUPPORTED_FEATURES_CSV=$(IFS=,; echo "${SUPPORTED_FEATURES[*]}")
+
+# Features that the conformance run does not claim to support.  Tests for these
+# features are skipped.
+UNSUPPORTED_FEATURES=(
+    # We don't support specific address pool configuration
+    # (https://redhat.atlassian.net/browse/NE-2416).
+    GatewayStaticAddresses
+    # Not supported by Istio 1.31.1 (https://github.com/istio/istio/blob/1.31.1/pilot/pkg/config/kube/gateway/supported_features.go#L22).
+    GatewayBackendClientCertificate
+    GatewayHTTPSListenerDetectMisdirectedRequests
+    # Not currently claimed by the OpenShift conformance run.
+    GRPCRouteNamedRouteRule
+    # Retry is not part of the Gateway API v1.6.x standard-channel HTTPRoute
+    # schema installed here; it exists only in the experimental channel.  With
+    # strict validation the API server rejects spec.rules[N].retry as an
+    # unknown field; otherwise the field may be pruned.  Retry is in the
+    # standard channel by Gateway API v1.7.0.
+    HTTPRouteRetry
+    HTTPRouteRetryBackendTimeout
+    HTTPRouteRetryConnectionError
+    # The OpenShift Gateway API implementation does not support UDPRoute; the
+    # operator configures Istio to ignore udproutes (see PILOT_IGNORE_RESOURCES
+    # in pkg/operator/controller/gatewayclass/istio_olm.go).
+    UDPRoute
+    # OpenShift does not run the mesh conformance profiles.
+    Mesh
+    MeshClusterIPMatching
+    MeshConsumerRoute
+    MeshHTTPRouteBackendRequestHeaderModification
+    MeshHTTPRouteNamedRouteRule
+    MeshHTTPRouteQueryParamMatching
+    MeshHTTPRouteRedirectPath
+    MeshHTTPRouteRedirectPort
+    MeshHTTPRouteRewritePath
+    MeshHTTPRouteSchemeRedirect
+)
+UNSUPPORTED_FEATURES_CSV=$(IFS=,; echo "${UNSUPPORTED_FEATURES[*]}")
+
+# Fail if this gateway-api version knows a feature used by a conformance test
+# that is in neither list, or if a listed feature is unknown to it, instead of
+# silently skipping tests.
+go run "${SCRIPT_DIR}/gatewayapi-conformance-features.go" \
+    --supported="${SUPPORTED_FEATURES_CSV}" \
+    --unsupported="${UNSUPPORTED_FEATURES_CSV}"
+
 echo "Start Gateway API Conformance Testing"
-go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=TCPRouteMultipleRoutesAttachment,TCPRouteWeightedRouting" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.0" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES}"
+go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=TCPRouteMultipleRoutesAttachment,TCPRouteWeightedRouting" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.0" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES_CSV}"
 cat conformance/openshift.yaml
