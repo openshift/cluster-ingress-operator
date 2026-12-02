@@ -952,6 +952,18 @@ func assertManagedProfileAdmissionDenied(t *testing.T, err error) {
 	require.ErrorContains(t, err, "Only openshift-default may be created by users; all other openshift-* GatewayClass names are reserved for the Ingress Operator")
 }
 
+// allowGatewayClassChangeAnnotation is the escape hatch for the VAP that
+// blocks GatewayClass changes involving OpenShift-managed classes.
+const allowGatewayClassChangeAnnotation = "unsupported.do-not-use.openshift.io/allow-gateway-class-change"
+
+// assertGatewayClassNameChangeDenied distinguishes the class-change policy from RBAC or schema errors.
+func assertGatewayClassNameChangeDenied(t *testing.T, err error) {
+	t.Helper()
+	require.True(t, kerrors.IsForbidden(err), "expected policy rejection, got %v", err)
+	require.ErrorContains(t, err, "openshift-ingress-operator-gatewayclass-changes")
+	require.ErrorContains(t, err, allowGatewayClassChangeAnnotation+"=true")
+}
+
 // assertManagedProfileRecreated verifies direct deletion and a configured replacement with a new UID.
 func assertManagedProfileRecreated(t *testing.T, profile *gatewayapiv1.GatewayClass) {
 	t.Helper()
@@ -1938,15 +1950,23 @@ func containsPolicyRules(destRules, srcRules []rbacv1.PolicyRule) bool {
 // object. If there is any error during get or update, it will log
 // and retry
 func updateGatewaySpecWithRetry(t *testing.T, name types.NamespacedName, timeout time.Duration, mutateSpecFn func(*gatewayapiv1.GatewaySpec)) error {
+	return updateGatewayWithRetry(t, name, timeout, func(gw *gatewayapiv1.Gateway) {
+		mutateSpecFn(&gw.Spec)
+	})
+}
+
+// updateGatewayWithRetry gets, mutates, and updates a Gateway, retrying on
+// errors.
+func updateGatewayWithRetry(t *testing.T, name types.NamespacedName, timeout time.Duration, mutateFn func(*gatewayapiv1.Gateway)) error {
 	gw := gatewayapiv1.Gateway{}
 	return wait.PollUntilContextTimeout(context.Background(), 1*time.Second, timeout, false, func(ctx context.Context) (bool, error) {
 		if err := kclient.Get(ctx, name, &gw); err != nil {
 			t.Logf("error getting gateway resource %v: %v, retrying...", name, err)
 			return false, nil
 		}
-		mutateSpecFn(&gw.Spec)
+		mutateFn(&gw)
 		if err := kclient.Update(ctx, &gw); err != nil {
-			t.Logf("error when updating gateway spec %v: %v, retrying...", name, err)
+			t.Logf("error when updating gateway %v: %v, retrying...", name, err)
 			return false, nil
 		}
 		return true, nil
