@@ -9,6 +9,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	configv1 "github.com/openshift/api/config/v1"
+	operatorv1 "github.com/openshift/api/operator/v1"
 
 	"github.com/openshift/cluster-ingress-operator/pkg/manifests"
 	"github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
@@ -26,7 +27,7 @@ const (
 )
 
 // ensureCanaryDaemonSet ensures the canary daemonset exists
-func (r *reconciler) ensureCanaryDaemonSet(ctx context.Context, tlsProfileSpec *configv1.TLSProfileSpec) (bool, *appsv1.DaemonSet, error) {
+func (r *reconciler) ensureCanaryDaemonSet(ctx context.Context, tlsProfileSpec *configv1.TLSProfileSpec, canaryTolerations []operatorv1.CanaryToleration) (bool, *appsv1.DaemonSet, error) {
 	// Attempt to read the canary serving cert secret and compute a content hash.
 	// If the secret is missing or incomplete, proceed without the annotation but
 	// surface a log entry so operators can investigate.
@@ -46,7 +47,7 @@ func (r *reconciler) ensureCanaryDaemonSet(ctx context.Context, tlsProfileSpec *
 		}
 	}
 
-	desired := desiredCanaryDaemonSet(r.config.CanaryImage, certHash, tlsProfileSpec)
+	desired := desiredCanaryDaemonSet(r.config.CanaryImage, certHash, tlsProfileSpec, canaryTolerations)
 	haveDs, current, err := r.currentCanaryDaemonSet(ctx)
 	if err != nil {
 		return false, nil, err
@@ -133,7 +134,7 @@ func (r *reconciler) updateCanaryDaemonSet(ctx context.Context, current, desired
 
 // desiredCanaryDaemonSet returns the desired canary daemonset read in
 // from manifests
-func desiredCanaryDaemonSet(canaryImage string, certHash string, tlsProfileSpec *configv1.TLSProfileSpec) *appsv1.DaemonSet {
+func desiredCanaryDaemonSet(canaryImage string, certHash string, tlsProfileSpec *configv1.TLSProfileSpec, canaryTolerations []operatorv1.CanaryToleration) *appsv1.DaemonSet {
 	daemonset := manifests.CanaryDaemonSet()
 	name := controller.CanaryDaemonSetName()
 	daemonset.Name = name.Name
@@ -186,6 +187,16 @@ func desiredCanaryDaemonSet(canaryImage string, certHash string, tlsProfileSpec 
 				},
 			)
 		}
+	}
+
+	for _, t := range canaryTolerations {
+		daemonset.Spec.Template.Spec.Tolerations = append(daemonset.Spec.Template.Spec.Tolerations, corev1.Toleration{
+			Key:               t.Key,
+			Operator:          corev1.TolerationOperator(t.Operator),
+			Value:             t.Value,
+			Effect:            corev1.TaintEffect(t.Effect),
+			TolerationSeconds: t.TolerationSeconds,
+		})
 	}
 
 	if certHash != "" {
