@@ -373,3 +373,75 @@ func Test_desiredCanaryDaemonSet_TLS_Profile(t *testing.T) {
 		})
 	}
 }
+
+// Test_canaryDaemonSetChanged_tolerationOrdering verifies that the toleration
+// comparison in canaryDaemonSetChanged is order-insensitive and does not panic
+// on duplicate tolerations.
+func Test_canaryDaemonSetChanged_tolerationOrdering(t *testing.T) {
+	infra := corev1.Toleration{
+		Key:      "node-role.kubernetes.io/infra",
+		Operator: corev1.TolerationOpExists,
+	}
+	gpu := corev1.Toleration{
+		Key:      "gpu.io/type",
+		Operator: corev1.TolerationOpExists,
+	}
+
+	testCases := []struct {
+		description     string
+		current         []corev1.Toleration
+		expected        []corev1.Toleration
+		expectedChanged bool
+	}{
+		{
+			description:     "identical tolerations are unchanged",
+			current:         []corev1.Toleration{infra, gpu},
+			expected:        []corev1.Toleration{infra, gpu},
+			expectedChanged: false,
+		},
+		{
+			description:     "reordered tolerations are unchanged",
+			current:         []corev1.Toleration{gpu, infra},
+			expected:        []corev1.Toleration{infra, gpu},
+			expectedChanged: false,
+		},
+		{
+			description:     "duplicate toleration in current is reconciled away",
+			current:         []corev1.Toleration{infra, gpu, gpu},
+			expected:        []corev1.Toleration{infra, gpu},
+			expectedChanged: true,
+		},
+		{
+			description:     "added toleration is detected",
+			current:         []corev1.Toleration{infra},
+			expected:        []corev1.Toleration{infra, gpu},
+			expectedChanged: true,
+		},
+		{
+			description:     "removed toleration is detected",
+			current:         []corev1.Toleration{infra, gpu},
+			expected:        []corev1.Toleration{infra},
+			expectedChanged: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			current := desiredCanaryDaemonSet("test-image", "", nil)
+			current.Spec.Template.Spec.Tolerations = tc.current
+			expected := desiredCanaryDaemonSet("test-image", "", nil)
+			expected.Spec.Template.Spec.Tolerations = tc.expected
+
+			changed, updated := canaryDaemonSetChanged(current, expected)
+			if changed != tc.expectedChanged {
+				t.Fatalf("expected changed to be %t, got %t", tc.expectedChanged, changed)
+			}
+			if !changed {
+				return
+			}
+			if diff := cmp.Diff(tc.expected, updated.Spec.Template.Spec.Tolerations); diff != "" {
+				t.Errorf("tolerations mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
