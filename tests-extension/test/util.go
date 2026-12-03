@@ -15,6 +15,8 @@ import (
 	"math/big"
 	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -64,6 +67,7 @@ var (
 	DnsConfigGVR         = schema.GroupVersionResource{Group: "config.openshift.io", Version: "v1", Resource: "dnses"}
 	ClusterOperatorGVR   = schema.GroupVersionResource{Group: "config.openshift.io", Version: "v1", Resource: "clusteroperators"}
 	InfrastructureGVR    = schema.GroupVersionResource{Group: "config.openshift.io", Version: "v1", Resource: "infrastructures"}
+	APIServerConfigGVR   = schema.GroupVersionResource{Group: "config.openshift.io", Version: "v1", Resource: "apiservers"}
 	DnsRecordGVR         = schema.GroupVersionResource{Group: "ingress.operator.openshift.io", Version: "v1", Resource: "dnsrecords"}
 	MachineSetGVR        = schema.GroupVersionResource{Group: "machine.openshift.io", Version: "v1beta1", Resource: "machinesets"}
 	CredentialsReqGVR    = schema.GroupVersionResource{Group: "cloudcredential.openshift.io", Version: "v1", Resource: "credentialsrequests"}
@@ -400,6 +404,16 @@ func WithClientTLS(caConfigMapName string) ICOption {
 	}
 }
 
+// WithIntermediateTLSSecurityProfile configures an IngressController with an
+// explicit Intermediate TLS profile. Tests that later change the profile need
+// this explicit baseline so they do not inherit a different cluster-wide
+// profile and so the subsequent change always causes a router rollout.
+func WithIntermediateTLSSecurityProfile() ICOption {
+	return func(spec map[string]interface{}) {
+		spec["tlsSecurityProfile"] = map[string]interface{}{"type": "Intermediate"}
+	}
+}
+
 func CreateIC(ctx context.Context, dc dynamic.Interface, name, domain string, opts ...ICOption) error {
 	spec := map[string]interface{}{
 		"replicas": int64(1),
@@ -481,6 +495,14 @@ func deployState(deploy *appsv1.Deployment) string {
 }
 
 func WaitForDeployGeneration(ctx context.Context, kc kubernetes.Interface, icName string, gen int64, timeout time.Duration) error {
+	_, err := WaitForDeployGenerationSnapshot(ctx, kc, icName, gen, timeout)
+	return err
+}
+
+// WaitForDeployGenerationSnapshot waits for the router Deployment to converge
+// at the requested generation and returns the Deployment state observed when
+// the wait succeeded.
+func WaitForDeployGenerationSnapshot(ctx context.Context, kc kubernetes.Interface, icName string, gen int64, timeout time.Duration) (*appsv1.Deployment, error) {
 	deployName := "router-" + icName
 	started := time.Now()
 	var last *appsv1.Deployment
@@ -502,13 +524,13 @@ func WaitForDeployGeneration(ctx context.Context, kc kubernetes.Interface, icNam
 	})
 	if err != nil {
 		if lastErr != nil {
-			return fmt.Errorf("deployment %s did not reach generation %d after %s: %s: %w",
+			return nil, fmt.Errorf("deployment %s did not reach generation %d after %s: %s: %w",
 				deployName, gen, time.Since(started).Round(time.Second), deployState(last), lastErr)
 		}
-		return fmt.Errorf("deployment %s did not reach generation %d after %s: %s",
+		return nil, fmt.Errorf("deployment %s did not reach generation %d after %s: %s",
 			deployName, gen, time.Since(started).Round(time.Second), deployState(last))
 	}
-	return nil
+	return last, nil
 }
 
 func GetRouterDeployment(ctx context.Context, kc kubernetes.Interface, icName string) (*appsv1.Deployment, error) {
@@ -821,35 +843,44 @@ func PatchICAndWaitForNewRouterPod(ctx context.Context, dc dynamic.Interface, kc
 	if err := PatchICMerge(ctx, dc, icName, patchJSON); err != nil {
 		return "", fmt.Errorf("failed to patch ingresscontroller: %w", err)
 	}
-	if err := WaitForDeployGeneration(ctx, kc, icName, generation, LongTimeout); err != nil {
+	deployment, err := WaitForDeployGenerationSnapshot(ctx, kc, icName, generation, LongTimeout)
+	if err != nil {
 		return "", err
 	}
-	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, oldPod, LongTimeout)
+	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, oldPod, LongTimeout)
 }
 
 // GetCurrentRouterPod waits for a running router pod owned by the current
 // ReplicaSet of the IngressController's Deployment.
 func GetCurrentRouterPod(ctx context.Context, kc kubernetes.Interface, icName string, timeout time.Duration) (string, error) {
-	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, "", timeout)
+	deployment, err := GetRouterDeployment(ctx, kc, icName)
+	if err != nil {
+		return "", err
+	}
+	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, "", timeout)
 }
 
 // waitForNewRouterPodForCurrentReplicaSet waits for a running pod owned by the
-// Deployment's current ReplicaSet. During a rollout, older pods can remain
-// visible while the Deployment status has already converged, so comparing only
-// pod names or creation times can select a pod from an earlier generation.
-func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.Interface, icName, oldPod string, timeout time.Duration) (string, error) {
+// current ReplicaSet of the Deployment snapshot that the caller accepted. The
+// old pod name is only a preference, not a rejection: when a rollback returns
+// to an earlier template, Kubernetes may retain the pod that already uses that
+// template instead of creating another pod with a different name.
+func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.Interface, icName string, deployment *appsv1.Deployment, oldPod string, timeout time.Duration) (string, error) {
 	icLabel := "ingresscontroller.operator.openshift.io/deployment-ingresscontroller=" + icName
 	var podName string
 	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
-		deployment, err := kc.AppsV1().Deployments(IngressNamespace).Get(ctx, "router-"+icName, metav1.GetOptions{})
+		current, err := kc.AppsV1().Deployments(IngressNamespace).Get(ctx, "router-"+icName, metav1.GetOptions{})
 		if err != nil {
 			return false, nil
 		}
+		if current.Generation != deployment.Generation || current.Status.ObservedGeneration != deployment.Status.ObservedGeneration {
+			return false, nil
+		}
+
 		revision := deployment.Annotations["deployment.kubernetes.io/revision"]
 		if revision == "" {
 			return false, nil
 		}
-
 		replicaSets, err := kc.AppsV1().ReplicaSets(IngressNamespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return false, nil
@@ -878,11 +909,22 @@ func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.
 		if err != nil {
 			return false, nil
 		}
-		for _, pod := range pods.Items {
-			if pod.Name != oldPod && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
-				podName = pod.Name
-				return true, nil
+		retainedPod := ""
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+				continue
 			}
+			if pod.Name == oldPod {
+				retainedPod = pod.Name
+				continue
+			}
+			podName = pod.Name
+			return true, nil
+		}
+		if retainedPod != "" {
+			podName = retainedPod
+			return true, nil
 		}
 		return false, nil
 	})
@@ -1633,6 +1675,347 @@ func (c *clients) setServiceSecurityGroupsAnnotation(ctx context.Context, icName
 	})
 }
 
+// --- Router TLS helpers ---
+
+// DeploymentEnv returns the value of an environment variable in the router
+// container.
+func DeploymentEnv(deployment *appsv1.Deployment, name string) (string, bool) {
+	container, err := RouterContainer(deployment)
+	if err != nil {
+		return "", false
+	}
+	for _, env := range container.Env {
+		if env.Name == name {
+			return env.Value, true
+		}
+	}
+	return "", false
+}
+
+// ClusterFIPSEnabled reads /proc/sys/crypto/fips_enabled from an active
+// ingress-operator pod. This is independent of the router deployment values
+// under test and matches the signal used by the operator's own FIPS detection.
+func ClusterFIPSEnabled(ctx context.Context, restCfg *rest.Config, kc kubernetes.Interface) bool {
+	var podName string
+	waitErr := wait.PollUntilContextTimeout(ctx, PollInterval, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		pods, err := kc.CoreV1().Pods(OperatorNamespace).List(ctx, metav1.ListOptions{LabelSelector: "name=ingress-operator"})
+		if err != nil {
+			return false, err
+		}
+		for _, pod := range pods.Items {
+			if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+				continue
+			}
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name == "ingress-operator" && status.Ready && status.State.Running != nil {
+					podName = pod.Name
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	})
+	o.Expect(waitErr).NotTo(o.HaveOccurred(), "no running ingress-operator container was found")
+	stdout, _, err := ExecInPod(ctx, restCfg, kc, OperatorNamespace, podName, "ingress-operator",
+		[]string{"cat", "/proc/sys/crypto/fips_enabled"})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to read the cluster FIPS state from ingress-operator pod %s", podName)
+	return strings.TrimSpace(stdout) == "1"
+}
+
+// tls13CipherSuites lists the cipher suites that belong in the router's
+// ROUTER_CIPHERSUITES environment variable rather than ROUTER_CIPHERS. The list
+// matches the one the ingress operator uses when it renders the router
+// deployment.
+var tls13CipherSuites = []string{
+	"TLS_AES_128_GCM_SHA256",
+	"TLS_AES_256_GCM_SHA384",
+	"TLS_CHACHA20_POLY1305_SHA256",
+	"TLS_AES_128_CCM_SHA256",
+	"TLS_AES_128_CCM_8_SHA256",
+}
+
+// fipsApprovedTLS13CipherSuites is the subset of tls13CipherSuites that the
+// router keeps in ROUTER_CIPHERSUITES on FIPS-enabled clusters.
+var fipsApprovedTLS13CipherSuites = []string{
+	"TLS_AES_128_GCM_SHA256",
+	"TLS_AES_256_GCM_SHA384",
+}
+
+// Router curve lists. defaultRouterCurves applies when the requested TLS
+// profile does not set curve preferences. On FIPS-enabled clusters the
+// Curve25519-based groups are dropped and the NIST P-curve based ML-KEM
+// hybrids are preferred, so fipsFallbackCurves and fipsPQHybridCurves mirror
+// that filtering.
+var (
+	defaultRouterCurves = []string{"X25519MLKEM768", "X25519", "secp256r1", "secp384r1", "secp521r1"}
+	fipsPQHybridCurves  = []string{"SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
+	fipsFallbackCurves  = []string{"SecP256r1MLKEM768", "SecP384r1MLKEM1024", "secp256r1", "secp384r1", "secp521r1"}
+	nonFIPSCurves       = []string{"X25519", "X25519MLKEM768"}
+)
+
+// RequestedTLSProfile returns the TLS profile spec that the given
+// IngressController asks for: its own spec.tlsSecurityProfile, else the cluster
+// APIServer profile, else the Intermediate defaults. The operator infers
+// status.tlsProfile from the router deployment, so assertions must be derived
+// from this independently resolved profile; otherwise a cipher or curve dropped
+// while rendering the deployment could still satisfy the check.
+func RequestedTLSProfile(ctx context.Context, dc dynamic.Interface, name string) (configv1.TLSProfileSpec, error) {
+	ic, err := dc.Resource(IngressControllerGVR).Namespace(OperatorNamespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return configv1.TLSProfileSpec{}, fmt.Errorf("failed to get ingresscontroller %s: %w", name, err)
+	}
+	profile, err := tlsSecurityProfileAt(ic.Object, "spec", "tlsSecurityProfile")
+	if err != nil {
+		return configv1.TLSProfileSpec{}, fmt.Errorf("failed to read spec.tlsSecurityProfile of ingresscontroller %s: %w", name, err)
+	}
+	if profile != nil && profile.Type != "" {
+		return tlsProfileSpecForSecurityProfile(profile), nil
+	}
+
+	// Without an IngressController profile the operator falls back to the
+	// cluster APIServer profile, and to Intermediate if that is unset too.
+	apiConfig, err := dc.Resource(APIServerConfigGVR).Get(ctx, "cluster", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return tlsProfileSpecForSecurityProfile(nil), nil
+	}
+	if err != nil {
+		return configv1.TLSProfileSpec{}, fmt.Errorf("failed to get apiserver.config.openshift.io/cluster: %w", err)
+	}
+	profile, err = tlsSecurityProfileAt(apiConfig.Object, "spec", "tlsSecurityProfile")
+	if err != nil {
+		return configv1.TLSProfileSpec{}, fmt.Errorf("failed to read spec.tlsSecurityProfile of apiserver.config.openshift.io/cluster: %w", err)
+	}
+	return tlsProfileSpecForSecurityProfile(profile), nil
+}
+
+// tlsSecurityProfileAt decodes the TLS security profile embedded at the given
+// path in obj. It returns nil when the path is absent.
+func tlsSecurityProfileAt(obj map[string]interface{}, fields ...string) (*configv1.TLSSecurityProfile, error) {
+	raw, found, err := unstructured.NestedFieldNoCopy(obj, fields...)
+	if err != nil {
+		return nil, err
+	}
+	if !found || raw == nil {
+		return nil, nil
+	}
+	profileMap, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("expected an object at %s, got %T", strings.Join(fields, "."), raw)
+	}
+	var profile configv1.TLSSecurityProfile
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(profileMap, &profile); err != nil {
+		return nil, err
+	}
+	return &profile, nil
+}
+
+// tlsProfileSpecForSecurityProfile resolves a TLS security profile to its
+// concrete spec the way the ingress operator does: Custom profiles contribute
+// their inline spec, predefined profiles come from configv1.TLSProfiles, and an
+// absent or unknown profile falls back to Intermediate.
+func tlsProfileSpecForSecurityProfile(profile *configv1.TLSSecurityProfile) configv1.TLSProfileSpec {
+	if profile != nil {
+		if profile.Type == configv1.TLSProfileCustomType {
+			if profile.Custom == nil {
+				return configv1.TLSProfileSpec{}
+			}
+			return *profile.Custom.TLSProfileSpec.DeepCopy()
+		}
+		if spec, ok := configv1.TLSProfiles[profile.Type]; ok {
+			return *spec.DeepCopy()
+		}
+	}
+	return *configv1.TLSProfiles[configv1.TLSProfileIntermediateType].DeepCopy()
+}
+
+// ExpectedRouterCurves returns the colon-joined ROUTER_CURVES value for the
+// given requested TLS profile on a cluster with the given FIPS state. Curve
+// preferences set by the profile are honored; otherwise the router defaults
+// apply. On FIPS-enabled clusters Curve25519-based groups are removed and the
+// FIPS-approved ML-KEM hybrids are prepended.
+func ExpectedRouterCurves(profile configv1.TLSProfileSpec, fips bool) string {
+	curves := defaultRouterCurves
+	if len(profile.Groups) > 0 {
+		curves = make([]string, 0, len(profile.Groups))
+		for _, group := range profile.Groups {
+			curves = append(curves, string(group))
+		}
+	}
+	if !fips {
+		return strings.Join(curves, ":")
+	}
+	curves = withoutStrings(curves, nonFIPSCurves)
+	if len(curves) == 0 {
+		return strings.Join(fipsFallbackCurves, ":")
+	}
+	var missing []string
+	for _, curve := range fipsPQHybridCurves {
+		if !slices.Contains(curves, curve) {
+			missing = append(missing, curve)
+		}
+	}
+	return strings.Join(append(missing, curves...), ":")
+}
+
+// withoutStrings returns the elements of in that are not in exclude. The
+// result never aliases in.
+func withoutStrings(in, exclude []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !slices.Contains(exclude, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// ExpectRouterTLSProfile verifies the router deployment environment generated
+// for the requested TLS profile on a cluster with the given FIPS state. Profile
+// cipher lists contain TLS 1.3 suites followed by TLS 1.2 and earlier ciphers,
+// which the router splits into ROUTER_CIPHERSUITES and ROUTER_CIPHERS.
+func ExpectRouterTLSProfile(deployment *appsv1.Deployment, profile configv1.TLSProfileSpec, fips bool) {
+	version, err := TLSVersion(profile.MinTLSVersion)
+	o.Expect(err).NotTo(o.HaveOccurred(), "unsupported TLS version %q", profile.MinTLSVersion)
+	sslMinVersion, found := DeploymentEnv(deployment, "SSL_MIN_VERSION")
+	o.Expect(found).To(o.BeTrue(), "router deployment does not set SSL_MIN_VERSION")
+	o.Expect(sslMinVersion).To(o.Equal(version))
+
+	suites := ExpectedCipherSuites(profile, fips)
+	cipherSuites, found := DeploymentEnv(deployment, "ROUTER_CIPHERSUITES")
+	if suites == "" {
+		o.Expect(found).To(o.BeFalse(), "router deployment sets ROUTER_CIPHERSUITES for a profile without TLS 1.3 suites")
+	} else {
+		o.Expect(found).To(o.BeTrue(), "router deployment does not set ROUTER_CIPHERSUITES")
+		o.Expect(cipherSuites).To(o.Equal(suites), "router deployment has unexpected ROUTER_CIPHERSUITES")
+	}
+	if ciphers := ExpectedCiphers(profile); ciphers != "" {
+		routerCiphers, found := DeploymentEnv(deployment, "ROUTER_CIPHERS")
+		o.Expect(found).To(o.BeTrue(), "router deployment does not set ROUTER_CIPHERS")
+		o.Expect(routerCiphers).To(o.Equal(ciphers), "router deployment has unexpected ROUTER_CIPHERS")
+	}
+
+	curves := ExpectedRouterCurves(profile, fips)
+	routerCurves, found := DeploymentEnv(deployment, "ROUTER_CURVES")
+	o.Expect(found).To(o.BeTrue(), "router deployment does not set ROUTER_CURVES")
+	o.Expect(routerCurves).To(o.Equal(curves), "router deployment has unexpected ROUTER_CURVES")
+}
+
+// ExpectICTLSProfile waits for status.tlsProfile of the given IngressController
+// to report the profile the router deployment is expected to carry for the
+// requested profile and FIPS state.
+func ExpectICTLSProfile(ctx context.Context, dc dynamic.Interface, name string, requested configv1.TLSProfileSpec, fips bool) {
+	expected := ExpectedEffectiveTLSProfile(requested, fips)
+	var actual configv1.TLSProfileSpec
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, PollInterval, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		ic, err := dc.Resource(IngressControllerGVR).Namespace(OperatorNamespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			lastErr = err
+			return false, nil
+		}
+		profile, found, err := unstructured.NestedMap(ic.Object, "status", "tlsProfile")
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, nil
+		}
+		actual = configv1.TLSProfileSpec{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(profile, &actual); err != nil {
+			return false, err
+		}
+		return tlsProfilesEqual(actual, expected), nil
+	})
+	if lastErr != nil && err != nil {
+		err = fmt.Errorf("%w (last read error: %v)", err, lastErr)
+	}
+	o.Expect(err).NotTo(o.HaveOccurred(),
+		"status.tlsProfile of ingresscontroller %s did not reach the expected profile (ciphers %v, min TLS version %s); last observed ciphers %v, min TLS version %s",
+		name, expected.Ciphers, expected.MinTLSVersion, actual.Ciphers, actual.MinTLSVersion)
+}
+
+// ExpectedEffectiveTLSProfile returns the profile the router deployment carries
+// for the given requested profile: the minimum TLS version as rendered into
+// SSL_MIN_VERSION, and the TLS 1.2 and earlier ciphers followed by the TLS 1.3
+// suites. The operator reconstructs status.tlsProfile from these deployment
+// values in this order. Curve lists are left out because the API server prunes
+// status.tlsProfile.groups unless the TLSGroupPreferences feature gate is
+// enabled; use ExpectedRouterCurves for deployment and HAProxy curve checks.
+func ExpectedEffectiveTLSProfile(requested configv1.TLSProfileSpec, fips bool) configv1.TLSProfileSpec {
+	effective := configv1.TLSProfileSpec{
+		MinTLSVersion: effectiveTLSVersion(requested.MinTLSVersion),
+	}
+	if ciphers := ExpectedCiphers(requested); ciphers != "" {
+		effective.Ciphers = append(effective.Ciphers, strings.Split(ciphers, ":")...)
+	}
+	if suites := ExpectedCipherSuites(requested, fips); suites != "" {
+		effective.Ciphers = append(effective.Ciphers, strings.Split(suites, ":")...)
+	}
+	return effective
+}
+
+// effectiveTLSVersion returns the version the router reports after mapping the
+// requested version to the one HAProxy supports.
+func effectiveTLSVersion(version configv1.TLSProtocolVersion) configv1.TLSProtocolVersion {
+	if version == configv1.VersionTLS10 {
+		// HAProxy does not support TLS 1.0, so the router configures TLS 1.1.
+		return configv1.VersionTLS11
+	}
+	return version
+}
+
+// tlsProfilesEqual reports whether two profiles describe the same TLS
+// configuration. Cipher order is not significant because the TLS 1.2 and TLS
+// 1.3 ciphers are stored in separate deployment variables.
+func tlsProfilesEqual(a, b configv1.TLSProfileSpec) bool {
+	return a.MinTLSVersion == b.MinTLSVersion &&
+		slices.Equal(slices.Sorted(slices.Values(a.Ciphers)), slices.Sorted(slices.Values(b.Ciphers)))
+}
+
+// ExpectedCipherSuites returns the colon-joined TLS 1.3 suites for the given
+// profile, excluding suites that are not FIPS-approved in FIPS mode.
+func ExpectedCipherSuites(profile configv1.TLSProfileSpec, fips bool) string {
+	suites := make([]string, 0, len(profile.Ciphers))
+	for _, cipher := range profile.Ciphers {
+		if !slices.Contains(tls13CipherSuites, cipher) {
+			continue
+		}
+		if fips && !slices.Contains(fipsApprovedTLS13CipherSuites, cipher) {
+			continue
+		}
+		suites = append(suites, cipher)
+	}
+	return strings.Join(suites, ":")
+}
+
+// ExpectedCiphers returns the colon-joined TLS 1.2 and earlier cipher names.
+func ExpectedCiphers(profile configv1.TLSProfileSpec) string {
+	ciphers := make([]string, 0, len(profile.Ciphers))
+	for _, cipher := range profile.Ciphers {
+		if !slices.Contains(tls13CipherSuites, cipher) {
+			ciphers = append(ciphers, cipher)
+		}
+	}
+	return strings.Join(ciphers, ":")
+}
+
+// TLSVersion maps an OpenShift TLS protocol version to HAProxy's spelling.
+func TLSVersion(version configv1.TLSProtocolVersion) (string, error) {
+	switch version {
+	case configv1.VersionTLS10:
+		// The router maps TLS 1.0 to TLS 1.1 because HAProxy does not support TLS 1.0.
+		return "TLSv1.1", nil
+	case configv1.VersionTLS11:
+		return "TLSv1.1", nil
+	case configv1.VersionTLS12:
+		return "TLSv1.2", nil
+	case configv1.VersionTLS13:
+		return "TLSv1.3", nil
+	default:
+		return "", errors.New("unsupported TLS protocol version")
+	}
+}
+
 // --- Cleanup and certificate helpers ---
 
 // CleanupIC deletes an IngressController, reports a cleanup failure to w, and
@@ -1652,11 +2035,36 @@ func CleanupICWithTimeout(dc dynamic.Interface, name string, w io.Writer) error 
 	return CleanupIC(ctx, dc, name, w)
 }
 
-// CleanupTestNamespace deletes a namespace and reports a cleanup failure to w.
-func CleanupTestNamespace(ctx context.Context, kc kubernetes.Interface, name string, w io.Writer) {
+// CleanupTestNamespace deletes a namespace, waits for it to disappear, and
+// returns any cleanup error. Waiting matters because a namespace can remain
+// in Terminating state after the API accepts the delete request.
+func CleanupTestNamespace(ctx context.Context, kc kubernetes.Interface, name string, w io.Writer) error {
 	if err := DeleteTestNamespace(ctx, kc, name); err != nil {
-		_, _ = fmt.Fprintf(w, "failed to clean up namespace %s: %v\n", name, err)
+		cleanupErr := fmt.Errorf("failed to clean up namespace %s: %w", name, err)
+		_, _ = fmt.Fprintln(w, cleanupErr)
+		return cleanupErr
 	}
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, PollInterval, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		_, err := kc.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		cleanupErr := WithLastError(err, lastErr)
+		_, _ = fmt.Fprintf(w, "failed to wait for namespace %s to be removed: %v\n", name, cleanupErr)
+		return cleanupErr
+	}
+	return nil
 }
 
 // CleanupSecret deletes a secret and reports a cleanup failure to w.
@@ -1677,9 +2085,18 @@ func CleanupConfigMap(ctx context.Context, kc kubernetes.Interface, namespace, n
 // certificate signed by it. The returned PEM slices are the CA certificate,
 // the leaf certificate, and the leaf private key.
 func MakeTestCAAndCertificate(commonName string, hosts ...string) ([]byte, []byte, []byte, error) {
+	caPEM, _, certPEM, keyPEM, err := MakeTestCAAndCertificateWithKey(commonName, hosts...)
+	return caPEM, certPEM, keyPEM, err
+}
+
+// MakeTestCAAndCertificateWithKey creates a short-lived test CA and a leaf
+// certificate signed by it. Unlike MakeTestCAAndCertificate, it also returns
+// the CA private key so callers can construct a valid TLS secret whose
+// certificate is the CA.
+func MakeTestCAAndCertificateWithKey(commonName string, hosts ...string) ([]byte, []byte, []byte, []byte, error) {
 	caKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	caTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -1692,16 +2109,16 @@ func MakeTestCAAndCertificate(commonName string, hosts ...string) ([]byte, []byt
 	}
 	caDER, err := x509.CreateCertificate(cryptorand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	caCert, err := x509.ParseCertificate(caDER)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	leafKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	leafTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
@@ -1715,13 +2132,14 @@ func MakeTestCAAndCertificate(commonName string, hosts ...string) ([]byte, []byt
 	}
 	leafDER, err := x509.CreateCertificate(cryptorand.Reader, leafTemplate, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(leafKey)})
-	return caPEM, certPEM, keyPEM, nil
+	return caPEM, caKeyPEM, certPEM, keyPEM, nil
 }
 
 // ComponentRouteEntry returns the spec.componentRoutes entry for the given
@@ -1801,25 +2219,50 @@ func isEmptyComponentRouteValue(value interface{}) bool {
 	}
 }
 
-// WithoutComponentRoute returns componentRoutes without the test-owned entry
-// for the given route name and namespace. An entry that another writer changed
-// is preserved instead. The entry that existed before the test replaced it is
-// appended only when the test-owned entry was removed.
-func WithoutComponentRoute(componentRoutes []interface{}, namespace, name string, testEntry, original interface{}) []interface{} {
+// WithoutComponentRoute restores componentRoutes after a test has replaced or
+// added the entry for the given route name and namespace. If the current entry
+// still uses the hostname the test wrote, the original hostname and fields are
+// restored while independent edits to the entry are preserved. If another
+// writer replaced the hostname, the current entry is left untouched. An
+// unchanged entry the test added to an empty baseline is removed. If the test
+// added the entry and another writer has since modified it, cleanup fails
+// instead of discarding that writer's change or leaving the test hostname.
+func WithoutComponentRoute(componentRoutes []interface{}, namespace, name string, testEntry, original interface{}) ([]interface{}, error) {
 	restored := make([]interface{}, 0, len(componentRoutes))
-	removed := false
+	testMap, testOK := testEntry.(map[string]interface{})
+	originalMap, originalOK := original.(map[string]interface{})
 	for _, entry := range componentRoutes {
 		route, ok := entry.(map[string]interface{})
-		if ok && route["name"] == name && route["namespace"] == namespace && componentRouteMatchesTestEntry(entry, testEntry) {
-			removed = true
+		if !ok || route["name"] != name || route["namespace"] != namespace {
+			restored = append(restored, entry)
 			continue
+		}
+		if testOK && route["hostname"] == testMap["hostname"] {
+			if originalOK {
+				merged := make(map[string]interface{}, len(route)+len(originalMap))
+				for key, value := range route {
+					merged[key] = value
+				}
+				for key, value := range originalMap {
+					if _, isTest := testMap[key]; isTest {
+						merged[key] = value
+						continue
+					}
+					if _, exists := merged[key]; !exists {
+						merged[key] = value
+					}
+				}
+				restored = append(restored, merged)
+				continue
+			}
+			if componentRouteMatchesTestEntry(entry, testEntry) {
+				continue
+			}
+			return nil, fmt.Errorf("cannot restore test component route %s/%s without discarding another writer's changes because no original entry exists", namespace, name)
 		}
 		restored = append(restored, entry)
 	}
-	if removed && original != nil {
-		restored = append(restored, original)
-	}
-	return restored
+	return restored, nil
 }
 
 func stringValues(values []string) []interface{} {
@@ -2200,6 +2643,47 @@ func machineSetSubnets(machineSet unstructured.Unstructured) ([]string, error) {
 	return values, nil
 }
 
+// ElasticIPCapacity returns the number of Elastic IPs already allocated in the
+// account's current region and the account's VPC Elastic IP limit.
+func ElasticIPCapacity(ctx context.Context, client *ec2.Client) (used, limit int, err error) {
+	attributes, err := client.DescribeAccountAttributes(ctx, &ec2.DescribeAccountAttributesInput{
+		AttributeNames: []ec2types.AccountAttributeName{"vpc-max-elastic-ips"},
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to describe Elastic IP account quota: %w", err)
+	}
+	for _, attribute := range attributes.AccountAttributes {
+		if aws.ToString(attribute.AttributeName) != "vpc-max-elastic-ips" || len(attribute.AttributeValues) == 0 {
+			continue
+		}
+		limit, err = strconv.Atoi(aws.ToString(attribute.AttributeValues[0].AttributeValue))
+		if err != nil {
+			return 0, 0, fmt.Errorf("failed to parse Elastic IP quota %q: %w", aws.ToString(attribute.AttributeValues[0].AttributeValue), err)
+		}
+		break
+	}
+	if limit == 0 {
+		return 0, 0, errors.New("EC2 did not return vpc-max-elastic-ips")
+	}
+
+	addresses, err := client.DescribeAddresses(ctx, &ec2.DescribeAddressesInput{})
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to describe existing Elastic IPs: %w", err)
+	}
+	return len(addresses.Addresses), limit, nil
+}
+
+// HasElasticIPCapacity reports whether needed additional Elastic IPs fit
+// within the account quota and returns a message suitable for a skip reason.
+func HasElasticIPCapacity(ctx context.Context, client *ec2.Client, needed int) (bool, string, error) {
+	used, limit, err := ElasticIPCapacity(ctx, client)
+	if err != nil {
+		return false, "", err
+	}
+	message := fmt.Sprintf("Skipping because the AWS account has %d of %d Elastic IPs allocated and this test needs %d more", used, limit, needed)
+	return used+needed <= limit, message, nil
+}
+
 func WaitForElasticIPsAssociated(ctx context.Context, client *ec2.Client, allocationIDs []string, timeout time.Duration) error {
 	var lastState string
 	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
@@ -2289,4 +2773,698 @@ func QuoteJoin(values []string) string {
 		quoted = append(quoted, fmt.Sprintf("%q", value))
 	}
 	return strings.Join(quoted, ",")
+}
+
+// --- Ingress-to-Route helpers ---
+
+// RunDestinationCACertificateCase verifies that an Ingress annotation can
+// select a destination CA secret of either Opaque or kubernetes.io/tls type.
+func RunDestinationCACertificateCase(
+	ctx context.Context,
+	kubeClient kubernetes.Interface,
+	dynamicClient dynamic.Interface,
+	restConfig *rest.Config,
+	baseDomain, testNS, ingressName string,
+	secretType corev1.SecretType,
+) {
+	icName := "destination-ca-" + ingressName
+
+	g.By("2. Create a test namespace, CA, backend certificate, and TLS backend")
+	o.Expect(CreateTestNamespace(ctx, kubeClient, testNS)).To(o.Succeed(), "failed to create namespace %s", testNS)
+	defer func(name string) {
+		o.Expect(CleanupTestNamespace(ctx, kubeClient, name, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up namespace %s", name)
+	}(testNS)
+
+	caPEM, caKeyPEM, certPEM, keyPEM, err := MakeTestCAAndCertificateWithKey(
+		"service-secure", "service-secure", "service-secure."+testNS+".svc")
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create the destination CA and backend certificate")
+	o.Expect(CreateTLSSecret(ctx, kubeClient, testNS, "backend-cert", certPEM, keyPEM)).To(o.Succeed(), "failed to create backend TLS secret in namespace %s", testNS)
+	o.Expect(CreateTLSServerAndService(ctx, kubeClient, testNS, "backend-cert")).To(o.Succeed(), "failed to create TLS backend in namespace %s", testNS)
+
+	g.By("3. Create the destination CA secret")
+	destinationSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "service-secret", Namespace: testNS},
+		Type:       secretType,
+		Data:       map[string][]byte{"tls.crt": caPEM},
+	}
+	if secretType == corev1.SecretTypeTLS {
+		destinationSecret.Data["tls.key"] = caKeyPEM
+	}
+	_, err = kubeClient.CoreV1().Secrets(testNS).Create(ctx, destinationSecret, metav1.CreateOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create destination CA secret in namespace %s", testNS)
+
+	g.By("4. Create a custom ingresscontroller")
+	icDomain := icName + "." + baseDomain
+	defer func() {
+		o.Expect(CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", icName)
+	}()
+	o.Expect(CreateIC(ctx, dynamicClient, icName, icDomain, WithNodePort())).To(o.Succeed(), "failed to create ingresscontroller %s", icName)
+	o.Expect(WaitForICAvailable(ctx, dynamicClient, icName, LongTimeout)).To(o.Succeed(), "ingresscontroller %s did not become available", icName)
+	o.Expect(WaitForDeployGeneration(ctx, kubeClient, icName, 1, DefaultTimeout)).To(o.Succeed(), "ingresscontroller %s did not reach deployment generation 1", icName)
+	routerPod, err := GetRouterPodName(ctx, kubeClient, icName)
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router pod for ingresscontroller %s", icName)
+
+	g.By("5. Create a reencrypt Ingress that references the destination CA secret")
+	host := "service-secure-" + testNS + "." + icDomain
+	ingress := NewDestinationCAIngress(testNS, ingressName, host, "service-secure", 8443)
+	ingress, err = kubeClient.NetworkingV1().Ingresses(testNS).Create(ctx, ingress, metav1.CreateOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create ingress %s/%s", testNS, ingressName)
+	route := WaitForIngressRoute(ctx, dynamicClient, testNS, ingress, DefaultTimeout)
+
+	g.By("6. Verify the generated route carries the destination CA annotation and expected host")
+	annotations, _, err := unstructured.NestedStringMap(route.Object, "metadata", "annotations")
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to read annotations from route %s/%s", testNS, route.GetName())
+	o.Expect(annotations).To(o.HaveKeyWithValue("route.openshift.io/destination-ca-certificate-secret", "service-secret"))
+	routeHost, _, err := unstructured.NestedString(route.Object, "spec", "host")
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to read host from route %s/%s", testNS, route.GetName())
+	o.Expect(routeHost).To(o.Equal(host))
+	o.Expect(WaitForRouteIngressStatus(ctx, dynamicClient, testNS, route.GetName(), icName, host)).To(o.Succeed(), "ingresscontroller %s did not report the expected host", icName)
+
+	g.By("7. Verify the custom router loads the route backend")
+	backend := "backend be_secure:" + testNS + ":" + route.GetName()
+	o.Expect(EventuallyRouterConfigContains(ctx, restConfig, kubeClient, routerPod, backend, LongTimeout)).To(o.Succeed(), "router configuration does not contain backend %s", backend)
+
+	g.By("8. Verify the route is reachable through the custom router")
+	curlPod := CreateCurlPod(ctx, kubeClient, testNS, ingressName+"-curl")
+	o.Expect(WaitForPodReady(ctx, kubeClient, testNS, "name="+curlPod.Name, DefaultTimeout)).To(o.Succeed(), "curl pod %s/%s did not become ready", testNS, curlPod.Name)
+	routerAddress := RouterPodAddress(ctx, kubeClient, routerPod)
+	var status string
+	var lastErr error
+	err = wait.PollUntilContextTimeout(ctx, PollInterval, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		current, err := CurlRouteStatus(ctx, restConfig, kubeClient, testNS, curlPod.Name, host, routerAddress)
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		status = current
+		return status == "200", nil
+	})
+	o.Expect(WithLastError(err, lastErr)).To(o.Succeed(), "route %s did not become reachable through ingresscontroller %s; last HTTP status: %s", host, icName, status)
+}
+
+// NewDestinationCAIngress builds a reencrypt Ingress whose generated Route
+// uses the service-secret destination CA secret.
+func NewDestinationCAIngress(namespace, name, host, service string, port int32) *networkingv1.Ingress {
+	ingress := NewIngress(namespace, name, host, service, port, "", "", "openshift-default")
+	// The QE fixture and the documented destination-CA Ingress examples leave
+	// ingressClassName unset. Keep that behavior exactly; explicitly selecting
+	// openshift-default is not required for Ingress-to-Route conversion and
+	// diverges from the case being migrated.
+	ingress.Spec.IngressClassName = nil
+	ingress.Annotations["route.openshift.io/destination-ca-certificate-secret"] = "service-secret"
+	ingress.Annotations["route.openshift.io/termination"] = "reencrypt"
+	return ingress
+}
+
+// CreateTLSServerAndService creates an openssl TLS backend and a service named
+// service-secure. The backend certificate is supplied by secretName.
+func CreateTLSServerAndService(ctx context.Context, kc kubernetes.Interface, namespace, secretName string) error {
+	pullSecrets, err := defaultServiceAccountPullSecrets(ctx, kc, namespace, DefaultTimeout)
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{"name": "tls-web-server"}
+	allowEscalation := false
+	runAsNonRoot := true
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "tls-web-server", Namespace: namespace, Labels: labels},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: &runAsNonRoot,
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Containers: []corev1.Container{{
+				Name:  "tls-web-server",
+				Image: WebServerImage,
+				Command: []string{
+					"openssl", "s_server", "-accept", "8443",
+					"-cert", "/certs/tls.crt", "-key", "/certs/tls.key", "-www",
+				},
+				Ports: []corev1.ContainerPort{{ContainerPort: 8443, Name: "https"}},
+				VolumeMounts: []corev1.VolumeMount{{
+					Name:      "backend-cert",
+					MountPath: "/certs",
+					ReadOnly:  true,
+				}},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: &allowEscalation,
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+			Volumes: []corev1.Volume{{
+				Name: "backend-cert",
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{SecretName: secretName},
+				},
+			}},
+		},
+	}
+	pod.Spec.ImagePullSecrets = pullSecrets
+	if _, err := kc.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "service-secure", Namespace: namespace, Labels: labels},
+		Spec: corev1.ServiceSpec{
+			Selector: labels,
+			Ports: []corev1.ServicePort{{
+				Name:       "https",
+				Port:       8443,
+				TargetPort: intstr.FromInt32(8443),
+				Protocol:   corev1.ProtocolTCP,
+			}},
+		},
+	}
+	if _, err := kc.CoreV1().Services(namespace).Create(ctx, service, metav1.CreateOptions{}); err != nil {
+		return err
+	}
+	return WaitForPodReady(ctx, kc, namespace, "name=tls-web-server", DefaultTimeout)
+}
+
+// CreateCurlPod creates a long-lived tools pod used to execute curl commands.
+func CreateCurlPod(ctx context.Context, kc kubernetes.Interface, namespace, name string) *corev1.Pod {
+	pullSecrets, err := defaultServiceAccountPullSecrets(ctx, kc, namespace, DefaultTimeout)
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get registry pull secrets for namespace %s", namespace)
+	allowEscalation := false
+	runAsNonRoot := true
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels:    map[string]string{"name": name},
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: &runAsNonRoot,
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Containers: []corev1.Container{{
+				Name:    "curl",
+				Image:   WebServerImage,
+				Command: []string{"sleep", "600"},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: &allowEscalation,
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	pod.Spec.ImagePullSecrets = pullSecrets
+	_, err = kc.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create curl pod %s/%s", namespace, name)
+	return pod
+}
+
+// RouterPodAddress returns the primary IP address of a router pod.
+func RouterPodAddress(ctx context.Context, kc kubernetes.Interface, podName string) string {
+	pod, err := kc.CoreV1().Pods(IngressNamespace).Get(ctx, podName, metav1.GetOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router pod %s/%s", IngressNamespace, podName)
+	o.Expect(pod.Status.PodIP).NotTo(o.BeEmpty(), "router pod %s has no IP address", podName)
+	return pod.Status.PodIP
+}
+
+// CurlRouteStatus curls a route through a router pod address and returns the
+// HTTP status emitted by curl.
+func CurlRouteStatus(ctx context.Context, restConfig *rest.Config, kc kubernetes.Interface, namespace, podName, host, routerAddress string) (string, error) {
+	command := []string{
+		"curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
+		"--resolve", CurlResolve(host, 443, routerAddress), "https://" + host,
+	}
+	stdout, _, err := ExecInPod(ctx, restConfig, kc, namespace, podName, "curl", command)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+// CurlResolve formats a curl --resolve value and brackets IPv6 addresses.
+func CurlResolve(host string, port int, address string) string {
+	if strings.Contains(address, ":") {
+		address = "[" + address + "]"
+	}
+	return fmt.Sprintf("%s:%d:%s", host, port, address)
+}
+
+// CreateIngress creates an Ingress in the default IngressClass.
+func CreateIngress(ctx context.Context, kc kubernetes.Interface, namespace, name, host, service string, port int32, termination, tlsSecret string) (*networkingv1.Ingress, error) {
+	return CreateIngressWithClass(ctx, kc, namespace, name, host, service, port, termination, tlsSecret, "openshift-default")
+}
+
+// CreateIngressWithClass creates an Ingress in the given IngressClass.
+func CreateIngressWithClass(ctx context.Context, kc kubernetes.Interface, namespace, name, host, service string, port int32, termination, tlsSecret, className string) (*networkingv1.Ingress, error) {
+	return kc.NetworkingV1().Ingresses(namespace).Create(ctx, NewIngress(namespace, name, host, service, port, termination, tlsSecret, className), metav1.CreateOptions{})
+}
+
+// NewIngress builds an Ingress with a single rule and optional TLS
+// termination.
+func NewIngress(namespace, name, host, service string, port int32, termination, tlsSecret, className string) *networkingv1.Ingress {
+	path := "/"
+	pathType := networkingv1.PathTypePrefix
+	if termination == "passthrough" {
+		// Passthrough routes cannot have a path. ImplementationSpecific allows
+		// an empty Ingress path, which converts to a pathless Route.
+		path = ""
+		pathType = networkingv1.PathTypeImplementationSpecific
+	}
+
+	annotations := map[string]string{}
+	if termination != "" {
+		annotations["route.openshift.io/termination"] = termination
+	}
+	var tls []networkingv1.IngressTLS
+	if tlsSecret != "" {
+		tls = []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: tlsSecret}}
+	}
+
+	return &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: annotations},
+		Spec: networkingv1.IngressSpec{
+			IngressClassName: &className,
+			TLS:              tls,
+			Rules: []networkingv1.IngressRule{{
+				Host: host,
+				IngressRuleValue: networkingv1.IngressRuleValue{
+					HTTP: &networkingv1.HTTPIngressRuleValue{
+						Paths: []networkingv1.HTTPIngressPath{{
+							Path:     path,
+							PathType: &pathType,
+							Backend: networkingv1.IngressBackend{
+								Service: &networkingv1.IngressServiceBackend{
+									Name: service,
+									Port: networkingv1.ServiceBackendPort{Number: port},
+								},
+							},
+						}},
+					},
+				},
+			}},
+		},
+	}
+}
+
+func PatchIngress(ctx context.Context, kc kubernetes.Interface, namespace, name string, patch []byte) error {
+	_, err := kc.NetworkingV1().Ingresses(namespace).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
+func CreateRouteWithSpec(ctx context.Context, dc dynamic.Interface, namespace, name string, labels map[string]string, spec map[string]interface{}) (*unstructured.Unstructured, error) {
+	metadata := map[string]interface{}{"name": name}
+	if len(labels) > 0 {
+		labelMap := make(map[string]interface{}, len(labels))
+		for key, value := range labels {
+			labelMap[key] = value
+		}
+		metadata["labels"] = labelMap
+	}
+	route := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "route.openshift.io/v1",
+		"kind":       "Route",
+		"metadata":   metadata,
+		"spec":       spec,
+	}}
+	return dc.Resource(RouteGVR).Namespace(namespace).Create(ctx, route, metav1.CreateOptions{})
+}
+
+func RouteOwnedByIngress(ctx context.Context, dc dynamic.Interface, namespace string, ingress *networkingv1.Ingress) (bool, error) {
+	routes, err := dc.Resource(RouteGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := range routes.Items {
+		for _, owner := range routes.Items[i].GetOwnerReferences() {
+			if owner.Kind == "Ingress" && owner.Name == ingress.Name && owner.UID == ingress.UID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func WaitForIngressRoute(ctx context.Context, dc dynamic.Interface, namespace string, ingress *networkingv1.Ingress, timeout time.Duration) *unstructured.Unstructured {
+	var result *unstructured.Unstructured
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		routes, err := dc.Resource(RouteGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		for i := range routes.Items {
+			for _, owner := range routes.Items[i].GetOwnerReferences() {
+				if owner.Kind == "Ingress" && owner.Name == ingress.Name && owner.UID == ingress.UID {
+					result = &routes.Items[i]
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	})
+	o.Expect(WithLastError(err, lastErr)).NotTo(o.HaveOccurred(), "route owned by Ingress %s/%s was not created", namespace, ingress.Name)
+	return result
+}
+
+// WaitForIngressRouteRecreated waits for a route owned by ingress whose UID is
+// not oldUID. The ingress-to-route controller appends a generated suffix to
+// route names, so a replacement route can have a different name than the one
+// that was deleted.
+func WaitForIngressRouteRecreated(ctx context.Context, dc dynamic.Interface, namespace string, ingress *networkingv1.Ingress, oldUID types.UID) *unstructured.Unstructured {
+	var result *unstructured.Unstructured
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		routes, err := dc.Resource(RouteGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		for i := range routes.Items {
+			if routes.Items[i].GetUID() == oldUID {
+				continue
+			}
+			for _, owner := range routes.Items[i].GetOwnerReferences() {
+				if owner.Kind == "Ingress" && owner.Name == ingress.Name && owner.UID == ingress.UID {
+					result = &routes.Items[i]
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	})
+	o.Expect(WithLastError(err, lastErr)).NotTo(o.HaveOccurred(), "route owned by Ingress %s/%s was not recreated", namespace, ingress.Name)
+	return result
+}
+
+// IsNonRetryableRequestError reports whether a polling callback should stop
+// instead of retrying. Authorization failures will not resolve with time.
+func IsNonRetryableRequestError(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)
+}
+
+// WithLastError adds the last retryable error observed while polling to a
+// timeout, so the failure reports why the wait never succeeded instead of only
+// the timeout.
+func WithLastError(err, lastErr error) error {
+	if err == nil || lastErr == nil || !wait.Interrupted(err) {
+		return err
+	}
+	return fmt.Errorf("%w (last observed error: %v)", err, lastErr)
+}
+
+func WaitForIngressAddress(ctx context.Context, kc kubernetes.Interface, namespace, name, want string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		ingress, err := kc.NetworkingV1().Ingresses(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		for _, address := range ingress.Status.LoadBalancer.Ingress {
+			if address.Hostname == want {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+// WaitForRouteHost waits until the route exists and its spec.host equals
+// wantHost.
+func WaitForRouteHost(ctx context.Context, dc dynamic.Interface, namespace, name, wantHost string, timeout time.Duration) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		host, _, err := unstructured.NestedString(route.Object, "spec", "host")
+		if err != nil {
+			return false, err
+		}
+		return host == wantHost, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func WaitForRouteIngressStatus(ctx context.Context, dc dynamic.Interface, namespace, name, routerName, wantHost string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		statuses, _, err := unstructured.NestedSlice(route.Object, "status", "ingress")
+		if err != nil {
+			return false, err
+		}
+		for _, status := range statuses {
+			entry, _ := status.(map[string]interface{})
+			if entry["routerName"] != routerName {
+				continue
+			}
+			if host, _ := entry["host"].(string); host == wantHost {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func WaitForRouteStatusContains(ctx context.Context, dc dynamic.Interface, namespace, name, want string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		statuses, _, err := unstructured.NestedSlice(route.Object, "status", "ingress")
+		if err != nil {
+			return false, err
+		}
+		return strings.Contains(fmt.Sprint(statuses), want), nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func WaitForRouteLabel(ctx context.Context, dc dynamic.Interface, namespace, name, key, value string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		return route.GetLabels()[key] == value, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func WaitForRouteLabelAbsent(ctx context.Context, dc dynamic.Interface, namespace, name, key string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		_, found := route.GetLabels()[key]
+		return !found, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func WaitForRouteAnnotation(ctx context.Context, dc dynamic.Interface, namespace, name, key, value string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, DefaultTimeout, true, func(ctx context.Context) (bool, error) {
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		return route.GetAnnotations()[key] == value, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+// WaitForComponentRouteReconciled waits until the route matches the current
+// componentRoutes entry for componentName. Re-reading the entry on every poll
+// keeps the expectation current when another writer changes it. When the entry
+// is gone, the route must disappear or stop using testHost.
+func WaitForComponentRouteReconciled(ctx context.Context, dc dynamic.Interface, namespace, componentName, routeName, testHost string, timeout time.Duration) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		config, err := dc.Resource(IngressConfigGVR).Get(ctx, "cluster", metav1.GetOptions{})
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		componentRoutes, _, err := unstructured.NestedSlice(config.Object, "spec", "componentRoutes")
+		if err != nil {
+			return false, err
+		}
+		expectedHost := ""
+		if entry, ok := ComponentRouteEntry(componentRoutes, namespace, componentName).(map[string]interface{}); ok {
+			expectedHost, _ = entry["hostname"].(string)
+		}
+
+		route, err := dc.Resource(RouteGVR).Namespace(namespace).Get(ctx, routeName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return expectedHost == "", nil
+		}
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		host, _, err := unstructured.NestedString(route.Object, "spec", "host")
+		if err != nil {
+			return false, err
+		}
+		if expectedHost != "" {
+			return host == expectedHost, nil
+		}
+		return host != testHost, nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+// UpdateIngressConfig retries a read-modify-write of ingress.config/cluster on
+// resource-version conflicts. The API server rejects an update that races the
+// ingress operator, which reconciles the same object.
+func UpdateIngressConfig(ctx context.Context, dc dynamic.Interface, mutate func(*unstructured.Unstructured) error) error {
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		ingress, err := dc.Resource(IngressConfigGVR).Get(ctx, "cluster", metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if err := mutate(ingress); err != nil {
+			return err
+		}
+		if _, err := dc.Resource(IngressConfigGVR).Update(ctx, ingress, metav1.UpdateOptions{}); err != nil {
+			if !apierrors.IsConflict(err) {
+				return err
+			}
+			lastErr = err
+			if attempt == 9 {
+				break
+			}
+			timer := time.NewTimer(time.Duration(attempt+1) * time.Second)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				if lastErr != nil {
+					return lastErr
+				}
+				return ctx.Err()
+			}
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func EventuallyRouterConfigContains(ctx context.Context, restCfg *rest.Config, kc kubernetes.Interface, podName, want string, timeout time.Duration) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		output, err := ExecInRouterPod(ctx, restCfg, kc, podName, "cat haproxy.config")
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		return strings.Contains(output, want), nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+// EventuallyRouterConfigAbsent waits until the router pod's configuration no
+// longer contains want.
+func EventuallyRouterConfigAbsent(ctx context.Context, restCfg *rest.Config, kc kubernetes.Interface, podName, want string, timeout time.Duration) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		output, err := ExecInRouterPod(ctx, restCfg, kc, podName, "cat haproxy.config")
+		if err != nil {
+			if IsNonRetryableRequestError(err) {
+				return false, err
+			}
+			lastErr = err
+			return false, nil
+		}
+		return !strings.Contains(output, want), nil
+	})
+	return WithLastError(err, lastErr)
+}
+
+func MakeTestCertificate(hosts ...string) ([]byte, []byte, error) {
+	key, err := rsa.GenerateKey(cryptorand.Reader, 2048)
+	if err != nil {
+		return nil, nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "qe-router-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              hosts,
+	}
+	der, err := x509.CreateCertificate(cryptorand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return cert, privateKey, nil
 }
