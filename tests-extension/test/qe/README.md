@@ -264,6 +264,17 @@ including the TLS and destination-CA cases above. On clusters without the
 OCP-57089, and OCP-85950. These cases create pods from the payload tools image,
 and the support matrix lists OCP-57089 and OCP-85950 as requiring the capability.
 
+### TLS case notes
+
+* OCP-88875 reads the default router deployment and a running, ready
+  `router-default` pod without modifying them. Expected curves come from the
+  default IngressController's requested TLS profile and the cluster FIPS
+  state, so a custom cluster TLS profile is handled correctly.
+* OCP-25702 and OCP-43284 check `SSL_MIN_VERSION`, `ROUTER_CIPHERS`,
+  `ROUTER_CIPHERSUITES`, and `ROUTER_CURVES` in a ready router pod from the
+  current ReplicaSet after each rollout, in addition to the deployment and
+  `status.tlsProfile` checks.
+
 ### Run only `cloud_load_balancer.go` cases
 
 ```bash
