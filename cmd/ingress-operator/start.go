@@ -35,7 +35,7 @@ const (
 	defaultTrustedCABundle           = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
 	defaultGatewayAPIOperatorCatalog = "redhat-operators"
 	defaultGatewayAPIOperatorChannel = "stable"
-	defaultGatewayAPIOperatorVersion = "servicemeshoperator3.v3.3.1"
+	defaultGatewayAPIOperatorVersion = "servicemeshoperator3.v3.3.3"
 	defaultIstioVersion              = "v1.27.9"
 )
 
