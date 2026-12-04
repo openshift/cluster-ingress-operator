@@ -64,7 +64,7 @@ var _ = g.Describe("[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurit
 			ec2Client, err = cl.createEC2Client(ctx, infra)
 			o.Expect(err).NotTo(o.HaveOccurred(), "failed to create EC2 client")
 
-			vpcID, err = getVPCID(ctx, ec2Client, clusterName)
+			vpcID, err = cl.getVPCID(ctx, ec2Client)
 			o.Expect(err).NotTo(o.HaveOccurred(), "failed to get VPC ID")
 
 			// Create both security groups up front. Registering their cleanups before the
@@ -152,7 +152,7 @@ var _ = g.Describe("[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurit
 
 			ec2Client, err := cl.createEC2Client(ctx, infra)
 			o.Expect(err).NotTo(o.HaveOccurred(), "failed to create EC2 client")
-			vpcID, err := getVPCID(ctx, ec2Client, clusterName)
+			vpcID, err := cl.getVPCID(ctx, ec2Client)
 			o.Expect(err).NotTo(o.HaveOccurred(), "failed to get VPC ID")
 
 			// Create the security group first so its cleanup runs (LIFO) after the
