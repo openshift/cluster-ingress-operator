@@ -1,6 +1,6 @@
 # cluster-ingress-operator OTE Test Extension — Gateway API, LB Security Groups & Ingress QE Tests
 
-All 54 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, and ported Ingress QE coverage, including cloud load-balancer, TLS, and HAProxy tuning tests, split across seven test files.
+All 57 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, and ported Ingress QE coverage, including cloud load-balancer, TLS, HAProxy tuning, and Gateway API QE tests, split across eight test files.
 
 ## Test Files
 
@@ -11,7 +11,9 @@ All 54 test cases cover Gateway API CRD lifecycle, AWS NLB security group manage
 | `qe/ingress_operator.go` | 14 | IngressController lifecycle, router deployment, routing, and certificate tests |
 | `qe/ingress.go` | 13 | Ingress-to-Route conversion, subdomain and shard routing, service recovery, capability, destination-CA, and label propagation |
 | `qe/cloud_load_balancer.go` | 5 | Default endpoint publishing and AWS/Azure load-balancer configuration tests |
+| `qe/tls.go` | 3 | IngressController TLS security profiles and post-quantum curve settings |
 | `qe/tuning.go` | 9 | HAProxy tuningOptions configuration and validation tests |
+| `qe/gatewayapicontroller.go` | 3 | Gateway API RBAC, usage metrics, and HPA coverage |
 
 ## Test Suites
 
@@ -22,8 +24,15 @@ feature-gate tag. The families are disjoint, and together they cover every test:
 |--------|-----------|-------|
 | `gateway-api/*` | `[OCPFeatureGate:GatewayAPI]` | 5 |
 | `lb-security-groups/*` | `[OCPFeatureGate:IngressControllerLBSecurityGroupsAWS]` | 5 |
-| `ingress-operator/*` | `[OTP]` | 44 |
-| `ingress/*` | everything (all component families combined) | 54 |
+| `ingress-operator/*` | `[OTP]` | 47 |
+| `ingress/*` | everything (all component families combined) | 57 |
+
+The three Gateway API QE cases in `qe/gatewayapicontroller.go` belong to
+`ingress-operator/*`, not the CRD-only `gateway-api/*` family. OCP-81976
+(RBAC) and OCP-88574 (HPA) run in the parallel conformance subset;
+OCP-86110 (usage metrics) runs in the serial conformance subset. Their
+platform, topology, and capability restrictions are documented in
+[`qe/README.md`](qe/README.md#support-matrix).
 
 ### gateway-api/parallel
 Gateway API CRD tests (5) — non-Serial, non-Disruptive, non-Slow. Read-only/DryRun, fully independent.
@@ -84,12 +93,18 @@ make build
 
 ```bash
 # Run only Gateway API CRD tests (parallel-safe, no ordering constraints)
-./bin/cluster-ingress-operator-tests-ext list -o names | grep GatewayAPI | ./bin/cluster-ingress-operator-tests-ext run-test
+./bin/cluster-ingress-operator-tests-ext list -o names | grep -F '[OCPFeatureGate:GatewayAPI]' | ./bin/cluster-ingress-operator-tests-ext run-test
+
+# Run the 3 Gateway API QE cases one at a time, including the serial metric case
+./bin/cluster-ingress-operator-tests-ext list -o names | grep -F 'Component_GatewayAPI' | ./bin/cluster-ingress-operator-tests-ext run-test --max-concurrency=1
 
 # Run only LB Security Groups tests (AWS-only, skipped on non-AWS)
 # Each test runs in its own process with its own BeforeAll, so they work independently
 ./bin/cluster-ingress-operator-tests-ext list -o names | grep IngressControllerLBSecurityGroupsAWS | ./bin/cluster-ingress-operator-tests-ext run-test
 ```
+
+For the three explicit Gateway API QE test names, see
+[Run only `gatewayapicontroller.go` cases](qe/README.md#run-only-gatewayapicontrollergo-cases).
 
 ### Run Only gatewayapi.go Tests
 
@@ -167,7 +182,7 @@ The Gateway API CRD tests carry the `[OCPFeatureGate:GatewayAPI]` tag and only r
 - Gateway API suite: 2-5 minutes
 - LB Security Groups suite: 10-15 minutes (NLB provisioning)
 - QE ingress suite (`ingress-operator/all`, `--max-concurrency=1`): 40-70 minutes
-- All 54 tests: 60-95 minutes
+- All 57 tests: 60-95 minutes
 
 ## Files
 
@@ -188,6 +203,7 @@ tests-extension/
 │       ├── cloud_load_balancer.go          # 5 cloud load-balancer test implementations
 │       ├── tls.go                          # 3 TLS security-profile test implementations
 │       ├── tuning.go                       # 9 HAProxy tuningOptions test implementations
+│       ├── gatewayapicontroller.go         # 3 Gateway API QE test implementations
 │       └── README.md                       # Ingress QE test documentation
 ├── Makefile                                # Build targets
 ├── go.mod                                  # Dependencies

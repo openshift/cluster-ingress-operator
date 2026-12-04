@@ -57,6 +57,9 @@ var hyperShiftUnsupported = []string{
 	"OCP-75909",
 	"OCP-86153",
 	"OCP-88875",
+	"OCP-81976",
+	"OCP-86110",
+	"OCP-88574",
 }
 
 // privateLBUnverified lists the specs whose internal LoadBalancerService does
@@ -88,6 +91,7 @@ var internalRegistryRequired = []string{
 	"OCP-85950",
 	"OCP-50842",
 	"OCP-51980",
+	"OCP-81976",
 }
 
 // azureOnly lists the specs that exercise Azure load balancer behaviour.

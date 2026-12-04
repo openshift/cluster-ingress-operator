@@ -268,6 +268,70 @@
     }
   },
   {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Ensure that RBAC works correctly for gatewayAPI resources for unprivileged users [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-81976": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:50"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!optionalCapabilities.exists(oc, oc==\"ImageRegistry\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI View metrics showing who is using Gateway API [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-86110": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:122"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Verify HorizontalPodAutoscaler is configured correctly for Gateway API based on infrastructure topology [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-88574": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:184"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
     "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Setting route.openshift.io/termination annotation to Edge/Passthrough/Reencrypt in ingress resource [Suite:openshift/conformance/parallel]",
     "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Setting route.openshift.io/termination annotation to Edge/Passthrough/Reencrypt in ingress resource [Suite:openshift/conformance/parallel]",
     "labels": {
