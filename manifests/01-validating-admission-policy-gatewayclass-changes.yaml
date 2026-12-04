@@ -1,0 +1,47 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openshift-ingress-operator-gatewayclass-changes
+  annotations:
+    capability.openshift.io/name: Ingress
+    include.release.openshift.io/ibm-cloud-managed: "true"
+    include.release.openshift.io/self-managed-high-availability: "true"
+    include.release.openshift.io/single-node-developer: "true"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+    - apiGroups:
+      - gateway.networking.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - gateways
+      scope: Namespaced
+  matchConditions:
+  # Only evaluate actual gatewayClassName changes.
+  - name: class-changed
+    expression: object.spec.gatewayClassName != oldObject.spec.gatewayClassName
+  # Per-Gateway unsupported escape hatch: setting this annotation on the
+  # Gateway skips the block.
+  - name: not-overridden
+    expression: >-
+      !(has(object.metadata.annotations) &&
+      'unsupported.do-not-use.openshift.io/allow-gateway-class-change' in object.metadata.annotations &&
+      object.metadata.annotations['unsupported.do-not-use.openshift.io/allow-gateway-class-change'] == 'true')
+  validations:
+  - expression: >-
+      !(oldObject.spec.gatewayClassName.startsWith('openshift-') ||
+      object.spec.gatewayClassName.startsWith('openshift-'))
+    messageExpression: >-
+      'Changing gatewayClassName to or from an OpenShift-managed class is
+      not supported. It can leave resources behind. To proceed anyway, run:
+      `oc annotate --overwrite gateway ' + object.metadata.name + ' -n ' +
+      object.metadata.namespace + '
+      unsupported.do-not-use.openshift.io/allow-gateway-class-change=true`,
+      then re-apply the change and clean up any resources left over from the
+      previous class.'
+    reason: Forbidden

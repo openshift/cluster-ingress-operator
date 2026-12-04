@@ -136,6 +136,7 @@ func TestGatewayAPI(t *testing.T) {
 	})
 
 	t.Run("testGatewayAPIResources", testGatewayAPIResources)
+	t.Run("testGatewayAPIGatewayClassNameChangeVAPProtection", testGatewayAPIGatewayClassNameChangeVAPProtection)
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
 	if gatewayAPIWithoutOLMEnabled {
@@ -371,6 +372,15 @@ func testGatewayAPIManagedProfileClusterIP(t *testing.T) {
 	require.NoError(t, err, "Istio did not recreate the Gateway Service with the managed profile's ClusterIP configuration")
 	assertHttpRouteConnectionViaService(t, *clusterIPService, clientPod, hostname)
 
+	// Transitions involving OpenShift-managed GatewayClasses are unsupported,
+	// but we exercise the flow regardless to catch regressions.
+	require.NoError(t, updateGatewayWithRetry(t, client.ObjectKeyFromObject(gateway), DefaultRetryTimeout, func(gw *gatewayapiv1.Gateway) {
+		if gw.Annotations == nil {
+			gw.Annotations = make(map[string]string)
+		}
+		gw.Annotations[allowGatewayClassChangeAnnotation] = "true"
+	}), "failed to annotate Gateway to allow GatewayClass changes")
+
 	// Change the GatewayClass to openshift-default and verify LoadBalancer traffic.
 	_, err = assertGatewayClassSuccessful(t, operatorcontroller.OpenShiftDefaultGatewayClassName)
 	require.NoError(t, err)
@@ -579,6 +589,35 @@ func testGatewayAPIManagedProfileVAPProtection(t *testing.T) {
 	}
 	require.NoError(t, kclient.Create(t.Context(), exception, client.DryRunAll),
 		"GatewayClass %s must remain user-creatable", exception.Name)
+}
+
+// testGatewayAPIGatewayClassNameChangeVAPProtection verifies the class-change VAP
+// blocks changes to OpenShift-managed classes unless the Gateway is annotated.
+func testGatewayAPIGatewayClassNameChangeVAPProtection(t *testing.T) {
+	ns := createNamespace(t, names.SimpleNameGenerator.GenerateName("vap-class-change-"))
+	gateway := &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: ns.Name},
+		Spec: gatewayapiv1.GatewaySpec{
+			GatewayClassName: "vap-class-change-test",
+			Listeners: []gatewayapiv1.Listener{{
+				Name:     "http",
+				Port:     80,
+				Protocol: gatewayapiv1.HTTPProtocolType,
+			}},
+		},
+	}
+	require.NoError(t, createWithRetryOnError(t, context.Background(), gateway, DefaultRetryTimeout))
+
+	// Blocked without the annotation.
+	denied := gateway.DeepCopy()
+	denied.Spec.GatewayClassName = operatorcontroller.OpenShiftClusterIPGatewayClassName
+	assertGatewayClassNameChangeDenied(t, kclient.Update(t.Context(), denied, client.DryRunAll))
+
+	// Unlocked with the annotation.
+	allowed := gateway.DeepCopy()
+	allowed.Spec.GatewayClassName = operatorcontroller.OpenShiftClusterIPGatewayClassName
+	allowed.Annotations = map[string]string{allowGatewayClassChangeAnnotation: "true"}
+	require.NoError(t, kclient.Update(t.Context(), allowed, client.DryRunAll), "the annotation must unlock the class change")
 }
 
 // testGatewayAPIManagedProfilesLifecycle verifies class is always recreated and Sail defaults regeneration.
