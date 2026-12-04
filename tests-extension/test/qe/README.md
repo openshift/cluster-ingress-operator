@@ -309,7 +309,10 @@ running the named command directly on a hosted cluster, omit those two specs.
   Service.
 * OCP-75499 allocates two sets of AWS Elastic IPs, assigns each set in turn to
   an NLB, and releases the addresses during cleanup. The number of Elastic IPs
-  matches the number of discovered public subnets.
+  matches the number of discovered public subnets. The capacity pre-check does
+  not count BYOIP or customer-owned allocations, and the case skips if AWS
+  still returns `AddressLimitExceeded` while allocating; partial allocations
+  are released first, and cleanup failures fail the test.
 
 ### Run only `tuning.go` cases
 

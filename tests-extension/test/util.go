@@ -2707,7 +2707,34 @@ func ElasticIPCapacity(ctx context.Context, client *ec2.Client) (used, limit int
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to describe existing Elastic IPs: %w", err)
 	}
-	return len(addresses.Addresses), limit, nil
+	return elasticIPQuotaUsage(addresses.Addresses), limit, nil
+}
+
+// isBYOIPAddress reports whether address was allocated from an address pool
+// owned by the account rather than Amazon's pool. DescribeAddresses reports
+// Amazon-owned Elastic IPs with the public IPv4 pool "amazon"; BYOIP Elastic
+// IPs carry their BYOIP pool ID, and customer-owned (Outpost) Elastic IPs carry
+// CustomerOwnedIpv4Pool. AWS does not count BYOIP or customer-owned
+// allocations against the Elastic IP quota.
+func isBYOIPAddress(address ec2types.Address) bool {
+	if aws.ToString(address.CustomerOwnedIpv4Pool) != "" {
+		return true
+	}
+	pool := aws.ToString(address.PublicIpv4Pool)
+	return pool != "" && pool != "amazon"
+}
+
+// elasticIPQuotaUsage returns the number of addresses that count against the
+// account's VPC Elastic IP quota.
+func elasticIPQuotaUsage(addresses []ec2types.Address) int {
+	used := 0
+	for _, address := range addresses {
+		if isBYOIPAddress(address) {
+			continue
+		}
+		used++
+	}
+	return used
 }
 
 // HasElasticIPCapacity reports whether needed additional Elastic IPs fit
@@ -2719,6 +2746,13 @@ func HasElasticIPCapacity(ctx context.Context, client *ec2.Client, needed int) (
 	}
 	message := fmt.Sprintf("Skipping because the AWS account has %d of %d Elastic IPs allocated and this test needs %d more", used, limit, needed)
 	return used+needed <= limit, message, nil
+}
+
+// IsElasticIPQuotaExceeded reports whether err is EC2's AddressLimitExceeded
+// error. The capacity pre-check cannot reserve addresses, so an allocation can
+// still fail with this error when another caller consumes the quota first.
+func IsElasticIPQuotaExceeded(err error) bool {
+	return isAWSErrorCode(err, "AddressLimitExceeded")
 }
 
 func WaitForElasticIPsAssociated(ctx context.Context, client *ec2.Client, allocationIDs []string, timeout time.Duration) error {
