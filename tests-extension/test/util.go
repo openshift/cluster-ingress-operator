@@ -850,8 +850,8 @@ func PatchICAndWaitForNewRouterPod(ctx context.Context, dc dynamic.Interface, kc
 	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, oldPod, LongTimeout)
 }
 
-// GetCurrentRouterPod waits for a running router pod owned by the current
-// ReplicaSet of the IngressController's Deployment.
+// GetCurrentRouterPod waits for a running, ready router pod owned by the
+// current ReplicaSet of the IngressController's Deployment.
 func GetCurrentRouterPod(ctx context.Context, kc kubernetes.Interface, icName string, timeout time.Duration) (string, error) {
 	deployment, err := GetRouterDeployment(ctx, kc, icName)
 	if err != nil {
@@ -860,11 +860,12 @@ func GetCurrentRouterPod(ctx context.Context, kc kubernetes.Interface, icName st
 	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, "", timeout)
 }
 
-// waitForNewRouterPodForCurrentReplicaSet waits for a running pod owned by the
-// current ReplicaSet of the Deployment snapshot that the caller accepted. The
-// old pod name is only a preference, not a rejection: when a rollback returns
-// to an earlier template, Kubernetes may retain the pod that already uses that
-// template instead of creating another pod with a different name.
+// waitForNewRouterPodForCurrentReplicaSet waits for a running, ready pod owned
+// by the current ReplicaSet of the Deployment snapshot that the caller
+// accepted. The old pod name is only a preference, not a rejection: when a
+// rollback returns to an earlier template, Kubernetes may retain the pod that
+// already uses that template instead of creating another pod with a different
+// name.
 func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.Interface, icName string, deployment *appsv1.Deployment, oldPod string, timeout time.Duration) (string, error) {
 	icLabel := "ingresscontroller.operator.openshift.io/deployment-ingresscontroller=" + icName
 	var podName string
@@ -912,7 +913,7 @@ func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.
 		retainedPod := ""
 		for i := range pods.Items {
 			pod := &pods.Items[i]
-			if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+			if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil || !podReady(pod) {
 				continue
 			}
 			if pod.Name == oldPod {
@@ -929,6 +930,16 @@ func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.
 		return false, nil
 	})
 	return podName, err
+}
+
+// podReady reports whether the pod's Ready condition is true.
+func podReady(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func CreateICAndWaitForRouterPod(ctx context.Context, dc dynamic.Interface, kc kubernetes.Interface, name string, opts ...ICOption) string {
@@ -1900,6 +1911,32 @@ func ExpectRouterTLSProfile(deployment *appsv1.Deployment, profile configv1.TLSP
 	o.Expect(routerCurves).To(o.Equal(curves), "router deployment has unexpected ROUTER_CURVES")
 }
 
+// ExpectRouterPodTLSProfile verifies the TLS environment of a running router
+// pod against the requested profile and the cluster FIPS state. The router
+// container carries the same values the operator renders into the deployment,
+// so check the running pod after each rollout instead of trusting only the
+// deployment spec.
+func ExpectRouterPodTLSProfile(ctx context.Context, restCfg *rest.Config, kc kubernetes.Interface, podName string, profile configv1.TLSProfileSpec, fips bool) {
+	version, err := TLSVersion(profile.MinTLSVersion)
+	o.Expect(err).NotTo(o.HaveOccurred(), "unsupported TLS version %q", profile.MinTLSVersion)
+	ExpectRouterPodEnv(ctx, restCfg, kc, podName, "SSL_MIN_VERSION", version)
+
+	suites := ExpectedCipherSuites(profile, fips)
+	if suites == "" {
+		ExpectRouterPodEnvAbsent(ctx, restCfg, kc, podName, "ROUTER_CIPHERSUITES")
+	} else {
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERSUITES", suites)
+	}
+	if ciphers := ExpectedCiphers(profile); ciphers != "" {
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERS", ciphers)
+	} else {
+		// The operator always renders ROUTER_CIPHERS, even when the profile
+		// has no TLS 1.2 and earlier ciphers, so it must be present but empty.
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERS", "")
+	}
+	ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CURVES", ExpectedRouterCurves(profile, fips))
+}
+
 // ExpectICTLSProfile waits for status.tlsProfile of the given IngressController
 // to report the profile the router deployment is expected to carry for the
 // requested profile and FIPS state.
@@ -2670,7 +2707,34 @@ func ElasticIPCapacity(ctx context.Context, client *ec2.Client) (used, limit int
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to describe existing Elastic IPs: %w", err)
 	}
-	return len(addresses.Addresses), limit, nil
+	return elasticIPQuotaUsage(addresses.Addresses), limit, nil
+}
+
+// isBYOIPAddress reports whether address was allocated from an address pool
+// owned by the account rather than Amazon's pool. DescribeAddresses reports
+// Amazon-owned Elastic IPs with the public IPv4 pool "amazon"; BYOIP Elastic
+// IPs carry their BYOIP pool ID, and customer-owned (Outpost) Elastic IPs carry
+// CustomerOwnedIpv4Pool. AWS does not count BYOIP or customer-owned
+// allocations against the Elastic IP quota.
+func isBYOIPAddress(address ec2types.Address) bool {
+	if aws.ToString(address.CustomerOwnedIpv4Pool) != "" {
+		return true
+	}
+	pool := aws.ToString(address.PublicIpv4Pool)
+	return pool != "" && pool != "amazon"
+}
+
+// elasticIPQuotaUsage returns the number of addresses that count against the
+// account's VPC Elastic IP quota.
+func elasticIPQuotaUsage(addresses []ec2types.Address) int {
+	used := 0
+	for _, address := range addresses {
+		if isBYOIPAddress(address) {
+			continue
+		}
+		used++
+	}
+	return used
 }
 
 // HasElasticIPCapacity reports whether needed additional Elastic IPs fit
@@ -2682,6 +2746,13 @@ func HasElasticIPCapacity(ctx context.Context, client *ec2.Client, needed int) (
 	}
 	message := fmt.Sprintf("Skipping because the AWS account has %d of %d Elastic IPs allocated and this test needs %d more", used, limit, needed)
 	return used+needed <= limit, message, nil
+}
+
+// IsElasticIPQuotaExceeded reports whether err is EC2's AddressLimitExceeded
+// error. The capacity pre-check cannot reserve addresses, so an allocation can
+// still fail with this error when another caller consumes the quota first.
+func IsElasticIPQuotaExceeded(err error) bool {
+	return isAWSErrorCode(err, "AddressLimitExceeded")
 }
 
 func WaitForElasticIPsAssociated(ctx context.Context, client *ec2.Client, allocationIDs []string, timeout time.Duration) error {

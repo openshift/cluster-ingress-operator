@@ -202,20 +202,32 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router][apigroup:con
 			g.Skip(capacityMessage)
 		}
 
-		firstEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(selectedSubnets))
+		// The capacity pre-check cannot reserve addresses, so another allocation
+		// in the account can still exhaust the quota. AllocateElasticIPs releases
+		// any partial set before returning; skip only when that cleanup succeeded,
+		// because a cleanup failure leaves addresses behind and must fail the test.
+		allocateEIPs := func(description string) []string {
+			allocationIDs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(selectedSubnets))
+			if err != nil {
+				if testutil.IsElasticIPQuotaExceeded(err) && len(allocationIDs) == 0 {
+					g.Skip(fmt.Sprintf("Skipping because AWS exhausted the Elastic IP quota while allocating the %s: %v", description, err))
+				}
+				o.Expect(err).NotTo(o.HaveOccurred(), "failed to allocate the %s for ingresscontroller %s", description, icName)
+			}
+			return allocationIDs
+		}
+		firstEIPs := allocateEIPs("first Elastic IP allocation set")
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), testutil.LongTimeout)
 			defer cancel()
 			o.Expect(testutil.ReleaseElasticIPs(cleanupCtx, ec2Client, firstEIPs, g.GinkgoWriter)).To(o.Succeed(), "failed to release first Elastic IP allocation set for ingresscontroller %s", icName)
 		}()
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to allocate first set of Elastic IPs for ingresscontroller %s", icName)
-		secondEIPs, err := testutil.AllocateElasticIPs(ctx, ec2Client, len(selectedSubnets))
+		secondEIPs := allocateEIPs("second Elastic IP allocation set")
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), testutil.LongTimeout)
 			defer cancel()
 			o.Expect(testutil.ReleaseElasticIPs(cleanupCtx, ec2Client, secondEIPs, g.GinkgoWriter)).To(o.Succeed(), "failed to release second Elastic IP allocation set for ingresscontroller %s", icName)
 		}()
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to allocate second set of Elastic IPs for ingresscontroller %s", icName)
 
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*testutil.LongTimeout)

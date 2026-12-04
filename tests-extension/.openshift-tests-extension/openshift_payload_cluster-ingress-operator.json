@@ -889,7 +889,7 @@
     "codeLocations": [
       "test/qe/tls.go:16",
       "test/qe/tls.go:24",
-      "test/qe/tls.go:106"
+      "test/qe/tls.go:110"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
@@ -910,7 +910,7 @@
     "codeLocations": [
       "test/qe/tls.go:16",
       "test/qe/tls.go:24",
-      "test/qe/tls.go:139"
+      "test/qe/tls.go:144"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
