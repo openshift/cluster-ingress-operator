@@ -1,6 +1,6 @@
 # cluster-ingress-operator OTE Test Extension — Gateway API, LB Security Groups & Ingress QE Tests
 
-All 49 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, and ported Ingress QE coverage, including cloud load-balancer and HAProxy tuning tests, split across six test files.
+All 54 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, and ported Ingress QE coverage, including cloud load-balancer, TLS, and HAProxy tuning tests, split across seven test files.
 
 ## Test Files
 
@@ -9,7 +9,7 @@ All 49 test cases cover Gateway API CRD lifecycle, AWS NLB security group manage
 | `gatewayapi.go` | 5 | Gateway API CRD lifecycle tests (installation, deletion protection, update protection) |
 | `lb_security_groups.go` | 5 | AWS NLB security group management tests (managed, unmanaged, reconciliation) |
 | `qe/ingress_operator.go` | 14 | IngressController lifecycle, router deployment, routing, and certificate tests |
-| `qe/ingress.go` | 11 | Ingress-to-Route conversion, subdomain and shard routing, service recovery, capability, and label propagation |
+| `qe/ingress.go` | 13 | Ingress-to-Route conversion, subdomain and shard routing, service recovery, capability, destination-CA, and label propagation |
 | `qe/cloud_load_balancer.go` | 5 | Default endpoint publishing and AWS/Azure load-balancer configuration tests |
 | `qe/tuning.go` | 9 | HAProxy tuningOptions configuration and validation tests |
 
@@ -22,8 +22,8 @@ feature-gate tag. The families are disjoint, and together they cover every test:
 |--------|-----------|-------|
 | `gateway-api/*` | `[OCPFeatureGate:GatewayAPI]` | 5 |
 | `lb-security-groups/*` | `[OCPFeatureGate:IngressControllerLBSecurityGroupsAWS]` | 5 |
-| `ingress-operator/*` | `[OTP]` | 39 |
-| `ingress/*` | everything (all component families combined) | 49 |
+| `ingress-operator/*` | `[OTP]` | 44 |
+| `ingress/*` | everything (all component families combined) | 54 |
 
 ### gateway-api/parallel
 Gateway API CRD tests (5) — non-Serial, non-Disruptive, non-Slow. Read-only/DryRun, fully independent.
@@ -167,7 +167,7 @@ The Gateway API CRD tests carry the `[OCPFeatureGate:GatewayAPI]` tag and only r
 - Gateway API suite: 2-5 minutes
 - LB Security Groups suite: 10-15 minutes (NLB provisioning)
 - QE ingress suite (`ingress-operator/all`, `--max-concurrency=1`): 40-70 minutes
-- All 49 tests: 60-90 minutes
+- All 54 tests: 60-95 minutes
 
 ## Files
 
@@ -184,8 +184,9 @@ tests-extension/
 │   ├── README.md                           # This file
 │   └── qe/
 │       ├── ingress_operator.go             # 14 ingress operator test implementations
-│       ├── ingress.go                      # 11 Ingress-to-Route test implementations
+│       ├── ingress.go                      # 13 Ingress-to-Route test implementations
 │       ├── cloud_load_balancer.go          # 5 cloud load-balancer test implementations
+│       ├── tls.go                          # 3 TLS security-profile test implementations
 │       ├── tuning.go                       # 9 HAProxy tuningOptions test implementations
 │       └── README.md                       # Ingress QE test documentation
 ├── Makefile                                # Build targets
