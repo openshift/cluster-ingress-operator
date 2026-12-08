@@ -811,23 +811,13 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		return ic
 	}
 
-	type mode string
-	const (
-		olmMode         mode = "OLM"
-		sailLibraryMode mode = "SailLibrary"
-		both            mode = "Both"
-	)
-
 	testCases := []struct {
 		description     string
-		modes           mode // Which modes this test applies to
 		state           operatorState
 		expectCondition configv1.ClusterOperatorStatusCondition
 	}{
-		// Common tests (run in both modes)
 		{
 			description: "no ingresscontrollers exist",
-			modes:       both,
 			state:       operatorState{},
 			expectCondition: configv1.ClusterOperatorStatusCondition{
 				Type:    configv1.OperatorDegraded,
@@ -838,7 +828,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "no default ingresscontroller",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("test1", false),
@@ -854,7 +843,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "default ingresscontroller degraded",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", true),
@@ -870,7 +858,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "default ingresscontroller not degraded",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", false),
@@ -886,7 +873,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "default ingresscontroller status unknown",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					ic("default"),
@@ -901,7 +887,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "unmanaged gateway api crds degrade the operator when management mode is disabled",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", false),
@@ -918,7 +903,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "unmanaged gateway api crds contribute to degradation when management mode is disabled",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", true),
@@ -933,155 +917,9 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 				Message: `The "default" ingress controller reports Degraded=True: dummy: dummy.` + "\n" + `Unmanaged Gateway API CRDs found: notvalid.gateway.networking.k8s.io.`,
 			},
 		},
-		// OLM-specific tests
-		{
-			description: "Gateway API Enabled",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.1.0", true),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionFalse,
-				Reason:  "IngressNotDegraded",
-				Message: "The \"default\" ingress controller reports Degraded=False.",
-			},
-		},
-		{
-			description: "Gateway API Enabled, Sail Operator present",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.1.0", true),
-					sub("sailoperator", "sailoperator", "sailoperator.v1.0.0", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionTrue,
-				Reason:  "GatewayAPIInstallConflict",
-				Message: "Package sailoperator from subscription foo/sailoperator prevents enabling operator-managed Gateway API. Uninstall foo/sailoperator to enable functionality.",
-			},
-		},
-		{
-			description: "Gateway API Enabled, Sail Operator present, older OSSM3 present",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "", true),
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.0.0", false),
-					sub("sailoperator", "sailoperator", "", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionTrue,
-				Reason:  "GatewayAPIInstallConflict",
-				Message: "Installed version servicemeshoperator3.v3.0.0 does not support operator-managed Gateway API. Install version servicemeshoperator3.v3.1.0 or uninstall foo/servicemeshoperator3 to enable functionality.\nPackage sailoperator from subscription foo/sailoperator prevents enabling operator-managed Gateway API. Uninstall foo/sailoperator to enable functionality.",
-			},
-		},
-		{
-			description: "Gateway API Enabled, newer OSSM3 present",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.5.0", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionFalse,
-				Reason:  "IngressNotDegradedAndGatewayAPIInstallWarnings",
-				Message: "The \"default\" ingress controller reports Degraded=False.\nFound version servicemeshoperator3.v3.5.0 on foo/servicemeshoperator3, but operator-managed Gateway API expects version servicemeshoperator3.v3.1.0. Operator-managed Gateway API may not work as intended.",
-			},
-		},
-		{
-			description: "Gateway API Enabled, exact expected OSSM3 version but not CIO-owned",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.1.0", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionFalse,
-				Reason:  "IngressNotDegradedAndGatewayAPIInstallWarnings",
-				Message: "The \"default\" ingress controller reports Degraded=False.\nFound the expected version servicemeshoperator3.v3.1.0 on foo/servicemeshoperator3, but the subscription is not managed by ingress operator. Operator-managed Gateway API may not work as intended.",
-			},
-		},
-		{
-			description: "Gateway API Enabled, OSSM3 present with unexpected version number",
-			modes:       olmMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.5-beta", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionFalse,
-				Reason:  "IngressNotDegradedAndGatewayAPIInstallWarnings",
-				Message: "The \"default\" ingress controller reports Degraded=False.\nfailed to compare installed OSSM version to expected: \"servicemeshoperator3.v3.5-beta\" does not match expected format",
-			},
-		},
-		// Sail Library-specific tests
-		{
-			description: "OSSM subscription conflicts ignored",
-			modes:       sailLibraryMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("sailoperator", "sailoperator", "sailoperator.v1.0.0", false),
-					sub("servicemeshoperator3", "servicemeshoperator3", "servicemeshoperator3.v3.0.0", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionFalse,
-				Reason:  "IngressNotDegraded",
-				Message: `The "default" ingress controller reports Degraded=False.`,
-			},
-		},
+		// Orphaned OSSM subscription diagnostics
 		{
 			description: "orphaned CIO-owned subscription detected after migration",
-			modes:       sailLibraryMode,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", false),
@@ -1103,7 +941,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "no orphaned subscription warning when no CIO-owned subscriptions exist",
-			modes:       sailLibraryMode,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", false),
@@ -1116,28 +953,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 				Message: `The "default" ingress controller reports Degraded=False.`,
 			},
 		},
-		{
-			description: "unmanaged CRDs degrade when management mode is disabled and OSSM conflicts are ignored",
-			modes:       sailLibraryMode,
-			state: operatorState{
-				IngressControllers: []operatorv1.IngressController{
-					icWithStatus("default", false),
-				},
-				ossmSubscriptions: []operatorsv1alpha1.Subscription{
-					sub("sailoperator", "sailoperator", "sailoperator.v1.0.0", false),
-				},
-				shouldInstallOSSM:                 true,
-				expectedGatewayAPIOperatorVersion: "servicemeshoperator3.v3.1.0",
-				unmanagedGatewayAPICRDNames:       "httproutes.gateway.networking.k8s.io",
-				gatewayAPIManagementModeEnabled:   false,
-			},
-			expectCondition: configv1.ClusterOperatorStatusCondition{
-				Type:    configv1.OperatorDegraded,
-				Status:  configv1.ConditionTrue,
-				Reason:  "GatewayAPICRDsDegraded",
-				Message: "Unmanaged Gateway API CRDs found: httproutes.gateway.networking.k8s.io.",
-			},
-		},
 		// GatewayAPIManagementMode specific tests
 		{
 			// Unmanaged/foreign Gateway API CRDs are observable via the
@@ -1146,7 +961,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 			// set ClusterOperator Degraded: see
 			// ingress_controller_gateway_api_unmanaged_crds and its alert.
 			description: "management gate-on: unmanaged gateway api crds use the alert instead of degraded",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", false),
@@ -1163,7 +977,6 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 		},
 		{
 			description: "default ingresscontroller degraded, unmanaged gateway api crds do not add to degraded when using GatewayAPIManagementMode",
-			modes:       both,
 			state: operatorState{
 				IngressControllers: []operatorv1.IngressController{
 					icWithStatus("default", true),
@@ -1181,33 +994,12 @@ func Test_computeOperatorDegradedCondition(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		var modesToRun []bool // false = OLM, true = Sail
-		switch tc.modes {
-		case olmMode:
-			modesToRun = []bool{false}
-		case sailLibraryMode:
-			modesToRun = []bool{true}
-		case both:
-			modesToRun = []bool{false, true}
-		}
-
-		for _, useSail := range modesToRun {
-			modeLabel := "OLM"
-			if useSail {
-				modeLabel = "SailLibrary"
+		t.Run(tc.description, func(t *testing.T) {
+			actual := computeOperatorDegradedCondition(tc.state)
+			if diff := cmp.Diff(actual, tc.expectCondition); diff != "" {
+				t.Fatalf("actual condition differs from expected: %v", diff)
 			}
-			testName := fmt.Sprintf("%s [%s]", tc.description, modeLabel)
-
-			t.Run(testName, func(t *testing.T) {
-				state := tc.state
-				state.useSailLibrary = useSail
-
-				actual := computeOperatorDegradedCondition(state)
-				if diff := cmp.Diff(actual, tc.expectCondition); diff != "" {
-					t.Fatalf("actual condition differs from expected: %v", diff)
-				}
-			})
-		}
+		})
 	}
 }
 
@@ -1230,82 +1022,6 @@ func sub(name, pack, version string, cioOwned bool) operatorsv1alpha1.Subscripti
 		}
 	}
 	return subscription
-}
-
-func Test_compareVersionNums(t *testing.T) {
-	testCases := []struct {
-		a              string
-		b              string
-		expectedErr    error
-		expectedResult int
-	}{
-		{
-			// Same version
-			a:              "foo.v1.2.3",
-			b:              "foo.v1.2.3",
-			expectedErr:    nil,
-			expectedResult: 0,
-		},
-		{
-			// Differs in X
-			a:              "foo.v1.2.3",
-			b:              "foo.v2.0.0",
-			expectedErr:    nil,
-			expectedResult: 1,
-		},
-		{
-			// Differs in Y
-			a:              "foo.v1.5.3",
-			b:              "foo.v1.2.3",
-			expectedErr:    nil,
-			expectedResult: -3,
-		},
-		{
-			// Differs in Z; Includes number in package name that shouldn't be considered part of the version number
-			a:              "foo7.v1.5.3",
-			b:              "foo7.v1.5.9",
-			expectedErr:    nil,
-			expectedResult: 6,
-		},
-		{
-			// Differs in package name; expects error
-			a:              "foo.v1.5.3",
-			b:              "foobar.v1.2.3",
-			expectedErr:    fmt.Errorf(`"foo.v1.5.3" and "foobar.v1.2.3" are different packages. cannot compare version numbers`),
-			expectedResult: 0,
-		},
-		{
-			// 'b' contains too many version numbers
-			a:              "foo.v1.5.3",
-			b:              "foobar.v1.2.3.7",
-			expectedErr:    fmt.Errorf(`"foobar.v1.2.3.7" does not match expected format`),
-			expectedResult: 0,
-		},
-		{
-			// 'a' contains too few version numbers
-			a:              "foo.v1.5",
-			b:              "foobar.v1.2.3",
-			expectedErr:    fmt.Errorf(`"foo.v1.5" does not match expected format`),
-			expectedResult: 0,
-		},
-	}
-	for _, tc := range testCases {
-		t.Run(fmt.Sprintf("%q<>%q", tc.a, tc.b), func(t *testing.T) {
-			result, err := compareVersionNums(tc.a, tc.b)
-			if tc.expectedErr != nil {
-				if diff := cmp.Diff(err.Error(), tc.expectedErr.Error()); diff != "" {
-					t.Fatalf("actual error differs from expected: %v", diff)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if result != tc.expectedResult {
-					t.Fatalf("actual result %d differs from expected result %d", result, tc.expectedResult)
-				}
-			}
-		})
-	}
 }
 
 func Test_computeOperatorProgressingCondition_modeTransition(t *testing.T) {

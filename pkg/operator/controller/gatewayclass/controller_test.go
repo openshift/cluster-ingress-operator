@@ -69,24 +69,6 @@ func Test_Reconcile(t *testing.T) {
 		}
 	}
 
-	subscription := func(catalog, channel, version string) *operatorsv1alpha1.Subscription {
-		return &operatorsv1alpha1.Subscription{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "servicemeshoperator3",
-				Namespace:   "openshift-operators",
-				Annotations: map[string]string{"ingress.operator.openshift.io/owned": ""},
-			},
-			Spec: &operatorsv1alpha1.SubscriptionSpec{
-				CatalogSource:          catalog,
-				CatalogSourceNamespace: "openshift-marketplace",
-				Package:                "servicemeshoperator3",
-				Channel:                channel,
-				StartingCSV:            version,
-				InstallPlanApproval:    "Manual",
-			},
-		}
-	}
-
 	istioCRD := func() *apiextensionsv1.CustomResourceDefinition {
 		return &apiextensionsv1.CustomResourceDefinition{
 			ObjectMeta: metav1.ObjectMeta{
@@ -429,184 +411,6 @@ func Test_Reconcile(t *testing.T) {
 		expectedLogMessage               string
 	}{
 		{
-			name:            "OLM mode: Missing cluster infrastructure config and nonexistent gatewayclass",
-			request:         req("openshift-default"),
-			existingObjects: []client.Object{},
-			expectCreate:    []client.Object{},
-			expectUpdate:    []client.Object{},
-			expectDelete:    []client.Object{},
-			expectError:     `infrastructures.config.openshift.io "cluster" not found`,
-		},
-		{
-			name:    "OLM mode: Nonexistent gatewayclass",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-			},
-			expectCreate: []client.Object{},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-			//expectError:     `"openshift-default" not found`, // We should not expect an error when a class is not found
-		},
-		{
-			name:    "OLM mode: Missing cluster infrastructure config",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				gatewayClass("openshift-default", false, nil, nil, false),
-			},
-			expectCreate: []client.Object{},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-			expectError:  `infrastructures.config.openshift.io "cluster" not found`,
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", false, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass with single-node topology",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.SingleReplicaTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", false, nil, gatewayclassesConfig(gatewayclassConfig(1), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass on a cluster with multiple gatewayclasses",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-				gatewayClass("openshift-internal", false, nil, nil, false),
-				&gatewayapiv1.GatewayClass{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "istio",
-					},
-					Spec: gatewayapiv1.GatewayClassSpec{
-						ControllerName: gatewayapiv1.GatewayController("istio"),
-					},
-				},
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", false, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default", "openshift-internal")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass and system proxy",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-				proxyConfig("http://some.proxy.tld:8080", "https://another.proxy.tld", ".cluster.local,.ec2.internal,.svc,10.0.0.0/16,10.128.0.0/14"),
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", false, expectedProxyConfiguration, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass with experimental InferencePool CRD",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-				&apiextensionsv1.CustomResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "inferencepools.inference.networking.x-k8s.io",
-					},
-				},
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", true, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Minimal gatewayclass with stable InferencePool CRD",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, nil, nil, false),
-				&apiextensionsv1.CustomResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "inferencepools.inference.networking.k8s.io",
-					},
-				},
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24.4", true, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Gatewayclass with Istio version override",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, map[string]string{
-					"unsupported.do-not-use.openshift.io/istio-version": "v1.24-latest",
-				}, nil, false),
-			},
-			expectCreate: []client.Object{
-				subscription("redhat-operators", "stable", "servicemeshoperator3.v3.0.1"),
-				istio("v1.24-latest", false, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
-			name:    "OLM mode: Gatewayclass with OSSM and Istio overrides",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", false, map[string]string{
-					"unsupported.do-not-use.openshift.io/ossm-catalog":  "foo",
-					"unsupported.do-not-use.openshift.io/ossm-channel":  "bar",
-					"unsupported.do-not-use.openshift.io/ossm-version":  "baz",
-					"unsupported.do-not-use.openshift.io/istio-version": "quux",
-				}, nil, false),
-			},
-			expectCreate: []client.Object{
-				subscription("foo", "bar", "baz"),
-				istio("quux", false, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-				manifests.IstiodAllowNetworkPolicy(),
-			},
-			expectUpdate: []client.Object{},
-			expectDelete: []client.Object{},
-		},
-		{
 			name:                       "Sail Library: Missing cluster infrastructure config and nonexistent gatewayclass",
 			fakeSailInstaller:          &fakeSailInstaller{},
 			request:                    req("openshift-default"),
@@ -642,31 +446,6 @@ func Test_Reconcile(t *testing.T) {
 			expectDelete:               []client.Object{},
 			expectError:                `infrastructures.config.openshift.io "cluster" not found`,
 			expectedSailLibraryOptions: &install.Options{},
-		},
-		{
-			name:    "Sail Library: disabled - removes finalizer and status",
-			request: req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", true, nil, []metav1.Condition{
-					{
-						Type:   ControllerInstalledConditionType,
-						Reason: "Something",
-						Status: metav1.ConditionUnknown,
-					},
-					{
-						Type:   CRDsReadyConditionType,
-						Reason: "Otherthing",
-						Status: metav1.ConditionTrue,
-					},
-				}, false),
-			},
-			expectPatched: []client.Object{
-				gatewayClass("openshift-default", false, nil, []metav1.Condition{}, false),
-			},
-			expectedStatusPatched: []client.Object{
-				gatewayClass("openshift-default", false, nil, []metav1.Condition{}, false),
-			},
 		},
 		{
 			name:              "Sail Library: adds finalizer to GatewayClass",
@@ -921,6 +700,15 @@ func Test_Reconcile(t *testing.T) {
 			expectedResult:                   reconcile.Result{RequeueAfter: 5 * time.Second},
 			expectedSailLibraryOptions:       &install.Options{},
 			expectSailLibraryUninstallCalled: false,
+		},
+		{
+			name:              "Sail Library: managed profile waits for its defaults ConfigMap",
+			fakeSailInstaller: &fakeSailInstaller{},
+			request:           req(operatorcontroller.OpenShiftClusterIPGatewayClassName),
+			existingObjects: []client.Object{
+				gatewayClass("openshift-default", true, nil, nil, false),
+			},
+			expectedResult: reconcile.Result{RequeueAfter: 5 * time.Second},
 		},
 		{
 			name:              "Sail Library: removes finalizer when other GatewayClasses exist",
@@ -1218,11 +1006,6 @@ func Test_Reconcile(t *testing.T) {
 				Deleted: []client.Object{},
 				Patched: []client.Object{},
 			}
-			gatewayClassController = &testutil.FakeController{
-				T:                     t,
-				Started:               false,
-				StartNotificationChan: nil,
-			}
 			informer := informertest.FakeInformers{Scheme: scheme}
 			cache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
 			// Create a ModeAccessor with gate disabled and CRDs established
@@ -1243,7 +1026,6 @@ func Test_Reconcile(t *testing.T) {
 				modeAccessor: testModeAccessor,
 			}
 			if tc.fakeSailInstaller != nil {
-				reconciler.config.GatewayAPIWithoutOLMEnabled = true
 				reconciler.sailInstaller = tc.fakeSailInstaller
 			}
 			res, err := reconciler.Reconcile(context.Background(), tc.request)

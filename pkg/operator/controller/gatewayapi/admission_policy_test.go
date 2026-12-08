@@ -149,9 +149,7 @@ func TestReconcile_Managed_CreatesVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -231,9 +229,7 @@ func TestReconcile_Managed_InfraHA_CreatesPodBoundVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -312,9 +308,7 @@ func TestReconcile_Managed_InfraExternal_CreatesSAOnlyVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -394,9 +388,7 @@ func TestReconcile_Managed_InfraIBMCloud_CreatesSAOnlyVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -470,9 +462,7 @@ func TestReconcile_Unmanaged_DeletesVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -570,9 +560,7 @@ func TestReconcile_Unmanaged_VAPDeleteFails_ReturnsError(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}

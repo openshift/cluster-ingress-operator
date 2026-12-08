@@ -272,7 +272,7 @@ func (r *reconciler) ensureIstio(ctx context.Context, istioVersion string, gatew
 	// holding sailLifecycleMu (shared with UninstallSail). Building opts
 	// above involves several API calls, during which management mode may
 	// have transitioned to Unmanaged; the earlier AllowDependents check
-	// in reconcileWithSailLibrary is too far removed from this call to be
+	// in Reconcile is too far removed from this call to be
 	// race-free on its own. Holding the same lock as UninstallSail makes
 	// this check-then-act sequence indivisible with respect to a
 	// concurrent uninstall, so a stale Apply can never land after an
