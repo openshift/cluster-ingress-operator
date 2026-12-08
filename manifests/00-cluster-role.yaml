@@ -316,24 +316,8 @@ rules:
   - subscriptions
   - installplans
   verbs:
-  - create
-  - delete
   - get
   - list
-  - update
-  - watch
-
-- apiGroups:
-  - sailoperator.io
-  resources:
-  - istios
-  - istiorevisions
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - update
   - watch
 
 # Mirrored from assets/router/metrics/cluster-role.yaml
