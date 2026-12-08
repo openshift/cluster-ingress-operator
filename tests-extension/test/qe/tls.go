@@ -2,6 +2,7 @@ package qe
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	g "github.com/onsi/ginkgo/v2"
@@ -52,53 +53,57 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(testutil.CreateIC(ctx, dynamicClient, icName, icDomain, testutil.WithNodePort(), testutil.WithIntermediateTLSSecurityProfile())).To(o.Succeed(), "failed to create ingresscontroller %s", icName)
 		o.Expect(testutil.WaitForICAvailable(ctx, dynamicClient, icName, testutil.LongTimeout)).To(o.Succeed(), "ingresscontroller %s did not become available", icName)
 		o.Expect(testutil.WaitForDeployGeneration(ctx, kubeClient, icName, 1, testutil.DefaultTimeout)).To(o.Succeed(), "ingresscontroller %s did not reach deployment generation 1", icName)
-		pod, err := testutil.GetRouterPodName(ctx, kubeClient, icName)
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get a router pod for ingresscontroller %s", icName)
+		pod, err := testutil.GetCurrentRouterPod(ctx, kubeClient, icName, testutil.LongTimeout)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get a ready router pod for ingresscontroller %s", icName)
 
-		g.By("2. Verify the default Intermediate profile")
+		g.By("2. Verify the Intermediate profile in the deployment, router pod, and status")
 		deployment, err := testutil.GetRouterDeployment(ctx, kubeClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router deployment for ingresscontroller %s", icName)
 		fips := testutil.ClusterFIPSEnabled(ctx, restConfig, kubeClient)
 		requestedProfile, err := testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested Intermediate TLS profile for ingresscontroller %s", icName)
 		testutil.ExpectRouterTLSProfile(deployment, requestedProfile, fips)
+		testutil.ExpectRouterPodTLSProfile(ctx, restConfig, kubeClient, pod, requestedProfile, fips)
 		testutil.ExpectICTLSProfile(ctx, dynamicClient, icName, requestedProfile, fips)
 
 		g.By("3. Update the IngressController to the Old profile")
-		o.Expect(testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
-			`{"spec":{"tlsSecurityProfile":{"type":"Old"}}}`, 2, pod)).NotTo(o.BeEmpty(),
-			"failed to roll out the Old TLS profile for ingresscontroller %s", icName)
+		pod, err = testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
+			`{"spec":{"tlsSecurityProfile":{"type":"Old"}}}`, 2, pod)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to roll out the Old TLS profile for ingresscontroller %s", icName)
+		o.Expect(pod).NotTo(o.BeEmpty(), "failed to find the Old-profile router pod for ingresscontroller %s", icName)
 		deployment, err = testutil.GetRouterDeployment(ctx, kubeClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router deployment after setting the Old profile")
 		requestedProfile, err = testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested Old TLS profile for ingresscontroller %s", icName)
 		testutil.ExpectRouterTLSProfile(deployment, requestedProfile, fips)
+		testutil.ExpectRouterPodTLSProfile(ctx, restConfig, kubeClient, pod, requestedProfile, fips)
 		testutil.ExpectICTLSProfile(ctx, dynamicClient, icName, requestedProfile, fips)
 
 		g.By("4. Update the IngressController back to the Intermediate profile")
-		pod, err = testutil.GetRouterPodName(ctx, kubeClient, icName)
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the Old-profile router pod")
-		o.Expect(testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
-			`{"spec":{"tlsSecurityProfile":{"type":"Intermediate"}}}`, 3, pod)).NotTo(o.BeEmpty(),
-			"failed to roll out the Intermediate TLS profile for ingresscontroller %s", icName)
+		pod, err = testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
+			`{"spec":{"tlsSecurityProfile":{"type":"Intermediate"}}}`, 3, pod)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to roll out the Intermediate TLS profile for ingresscontroller %s", icName)
+		o.Expect(pod).NotTo(o.BeEmpty(), "failed to find the Intermediate-profile router pod for ingresscontroller %s", icName)
 		deployment, err = testutil.GetRouterDeployment(ctx, kubeClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router deployment after restoring the Intermediate profile")
 		requestedProfile, err = testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested Intermediate TLS profile for ingresscontroller %s", icName)
 		testutil.ExpectRouterTLSProfile(deployment, requestedProfile, fips)
+		testutil.ExpectRouterPodTLSProfile(ctx, restConfig, kubeClient, pod, requestedProfile, fips)
 		testutil.ExpectICTLSProfile(ctx, dynamicClient, icName, requestedProfile, fips)
 
 		g.By("5. Update the IngressController to a Custom profile")
-		pod, err = testutil.GetRouterPodName(ctx, kubeClient, icName)
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the Intermediate-profile router pod")
-		o.Expect(testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
+		pod, err = testutil.PatchICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
 			`{"spec":{"tlsSecurityProfile":{"type":"Custom","custom":{"ciphers":["DHE-RSA-AES256-GCM-SHA384","ECDHE-ECDSA-AES256-GCM-SHA384"],"minTLSVersion":"VersionTLS12"}}}}`,
-			4, pod)).NotTo(o.BeEmpty(), "failed to roll out the Custom TLS profile for ingresscontroller %s", icName)
+			4, pod)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to roll out the Custom TLS profile for ingresscontroller %s", icName)
+		o.Expect(pod).NotTo(o.BeEmpty(), "failed to find the Custom-profile router pod for ingresscontroller %s", icName)
 		deployment, err = testutil.GetRouterDeployment(ctx, kubeClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router deployment after setting the Custom profile")
 		requestedProfile, err = testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested Custom TLS profile for ingresscontroller %s", icName)
 		testutil.ExpectRouterTLSProfile(deployment, requestedProfile, fips)
+		testutil.ExpectRouterPodTLSProfile(ctx, restConfig, kubeClient, pod, requestedProfile, fips)
 		testutil.ExpectICTLSProfile(ctx, dynamicClient, icName, requestedProfile, fips)
 	})
 
@@ -113,19 +118,20 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		g.By("1. Create an IngressController with Intermediate TLS and update it to Modern")
 		o.Expect(testutil.CreateIC(ctx, dynamicClient, icName, icDomain, testutil.WithNodePort(), testutil.WithIntermediateTLSSecurityProfile())).To(o.Succeed(), "failed to create ingresscontroller %s", icName)
 		o.Expect(testutil.WaitForDeployGeneration(ctx, kubeClient, icName, 1, testutil.DefaultTimeout)).To(o.Succeed(), "ingresscontroller %s did not reach deployment generation 1", icName)
-		oldPod, err := testutil.GetRouterPodName(ctx, kubeClient, icName)
+		oldPod, err := testutil.GetCurrentRouterPod(ctx, kubeClient, icName, testutil.LongTimeout)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the initial router pod for ingresscontroller %s", icName)
 		pod := testutil.UpdateICAndWaitForNewRouterPod(ctx, dynamicClient, kubeClient, icName,
 			`{"spec":{"tlsSecurityProfile":{"type":"Modern"}}}`, 2, oldPod)
 		o.Expect(pod).NotTo(o.BeEmpty(), "failed to roll out the Modern TLS profile for ingresscontroller %s", icName)
 
-		g.By("2. Verify the Modern profile in the router deployment")
+		g.By("2. Verify the Modern profile in the deployment, router pod, and status")
 		deployment, err := testutil.GetRouterDeployment(ctx, kubeClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router deployment for ingresscontroller %s", icName)
 		fips := testutil.ClusterFIPSEnabled(ctx, restConfig, kubeClient)
 		requestedProfile, err := testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested Modern TLS profile for ingresscontroller %s", icName)
 		testutil.ExpectRouterTLSProfile(deployment, requestedProfile, fips)
+		testutil.ExpectRouterPodTLSProfile(ctx, restConfig, kubeClient, pod, requestedProfile, fips)
 		testutil.ExpectICTLSProfile(ctx, dynamicClient, icName, requestedProfile, fips)
 
 		g.By("3. Verify TLSv1.3 and its cipher suites in HAProxy")
@@ -143,14 +149,73 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 			o.Expect(testutil.CleanupIC(ctx, dynamicClient, icName, g.GinkgoWriter)).To(o.Succeed(), "failed to clean up ingresscontroller %s", icName)
 		}()
 
-		g.By("1. Create an IngressController with an explicit predefined TLS profile")
+		fips := testutil.ClusterFIPSEnabled(ctx, restConfig, kubeClient)
+
+		g.By("1. Verify ROUTER_CURVES on the default router from its requested TLS profile")
+		o.Eventually(func() error {
+			profile, err := testutil.RequestedTLSProfile(ctx, dynamicClient, "default")
+			if err != nil {
+				return err
+			}
+			curves := testutil.ExpectedRouterCurves(profile, fips)
+			deployment, pod, found, err := testutil.SettledRouterDeploymentAndPod(ctx, kubeClient, "default")
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("default router deployment is still rolling out or has no ready pod")
+			}
+			actualCurves, found := testutil.DeploymentEnv(deployment, "ROUTER_CURVES")
+			if !found {
+				return fmt.Errorf("default router deployment does not set ROUTER_CURVES")
+			}
+			if actualCurves != curves {
+				return fmt.Errorf("default router deployment has ROUTER_CURVES %q, want %q", actualCurves, curves)
+			}
+			execCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			podCurves, found, err := testutil.RouterPodEnvValue(execCtx, restConfig, kubeClient, pod, "ROUTER_CURVES")
+			if err != nil {
+				return err
+			}
+			if !found || podCurves != curves {
+				return fmt.Errorf("default router pod %s has ROUTER_CURVES %q (found %v), want %q", pod, podCurves, found, curves)
+			}
+			hasCurveLine, err := testutil.HAProxyConfigHasLine(execCtx, restConfig, kubeClient, pod, "ssl-default-bind-curves "+curves)
+			if err != nil {
+				return err
+			}
+			if !hasCurveLine {
+				return fmt.Errorf("default router pod %s haproxy.config does not contain the expected curve line", pod)
+			}
+			// Retry if a rollout replaced the Deployment or the request changed
+			// while the checks ran.
+			currentProfile, err := testutil.RequestedTLSProfile(ctx, dynamicClient, "default")
+			if err != nil {
+				return err
+			}
+			if currentCurves := testutil.ExpectedRouterCurves(currentProfile, fips); currentCurves != curves {
+				return fmt.Errorf("default ingresscontroller requested curves changed from %q to %q during verification", curves, currentCurves)
+			}
+			current, err := testutil.GetRouterDeployment(ctx, kubeClient, "default")
+			if err != nil {
+				return err
+			}
+			if current.UID != deployment.UID ||
+				current.Generation != deployment.Generation ||
+				current.Status.ObservedGeneration != deployment.Status.ObservedGeneration {
+				return fmt.Errorf("default router deployment changed during verification")
+			}
+			return nil
+		}, testutil.LongTimeout, testutil.PollInterval).Should(o.Succeed(), "default router ROUTER_CURVES did not match the requested profile")
+
+		g.By("2. Create an IngressController with an explicit predefined TLS profile")
 		o.Expect(testutil.CreateIC(ctx, dynamicClient, icName, icDomain,
 			testutil.WithNodePort(), testutil.WithIntermediateTLSSecurityProfile())).To(o.Succeed(), "failed to create ingresscontroller %s", icName)
 		o.Expect(testutil.WaitForICAvailable(ctx, dynamicClient, icName, testutil.LongTimeout)).To(o.Succeed(), "ingresscontroller %s did not become available", icName)
 		o.Expect(testutil.WaitForDeployGeneration(ctx, kubeClient, icName, 1, testutil.DefaultTimeout)).To(o.Succeed(), "ingresscontroller %s did not reach deployment generation 1", icName)
 
-		g.By("2. Verify ROUTER_CURVES matches the expected post-quantum curve list for the cluster FIPS mode")
-		fips := testutil.ClusterFIPSEnabled(ctx, restConfig, kubeClient)
+		g.By("3. Verify ROUTER_CURVES matches the expected post-quantum curve list for the cluster FIPS mode")
 		requestedProfile, err := testutil.RequestedTLSProfile(ctx, dynamicClient, icName)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the requested TLS profile for ingresscontroller %s", icName)
 		curves := testutil.ExpectedRouterCurves(requestedProfile, fips)
@@ -160,9 +225,10 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(found).To(o.BeTrue(), "router deployment for ingresscontroller %s does not set ROUTER_CURVES", icName)
 		o.Expect(actualCurves).To(o.Equal(curves), "router deployment for ingresscontroller %s has unexpected ROUTER_CURVES", icName)
 
-		g.By("3. Verify the curve settings in HAProxy")
-		pod, err := testutil.GetRouterPodName(ctx, kubeClient, icName)
-		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get router pod for ingresscontroller %s", icName)
+		g.By("4. Verify the curve settings in the running router pod")
+		pod, err := testutil.GetCurrentRouterPod(ctx, kubeClient, icName, testutil.LongTimeout)
+		o.Expect(err).NotTo(o.HaveOccurred(), "failed to get a ready router pod for ingresscontroller %s", icName)
+		testutil.ExpectRouterPodEnv(ctx, restConfig, kubeClient, pod, "ROUTER_CURVES", curves)
 		testutil.ExpectHAProxyConfigLine(ctx, restConfig, kubeClient, pod, "ssl-default-bind-curves "+curves)
 	})
 })

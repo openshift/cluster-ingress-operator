@@ -866,9 +866,9 @@
     },
     "source": "openshift:payload:cluster-ingress-operator",
     "codeLocations": [
-      "test/qe/tls.go:16",
-      "test/qe/tls.go:24",
-      "test/qe/tls.go:44"
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:45"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
@@ -887,9 +887,9 @@
     },
     "source": "openshift:payload:cluster-ingress-operator",
     "codeLocations": [
-      "test/qe/tls.go:16",
-      "test/qe/tls.go:24",
-      "test/qe/tls.go:106"
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:111"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
@@ -908,9 +908,9 @@
     },
     "source": "openshift:payload:cluster-ingress-operator",
     "codeLocations": [
-      "test/qe/tls.go:16",
-      "test/qe/tls.go:24",
-      "test/qe/tls.go:139"
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:145"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
