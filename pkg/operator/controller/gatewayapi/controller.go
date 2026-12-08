@@ -184,24 +184,14 @@ type SailUninstaller = operatorcontroller.SailUninstaller
 // Config holds all the configuration that must be provided when creating the
 // controller.
 type Config struct {
-	// MarketplaceEnabled indicates whether the "marketplace" capability is
-	// enabled.
-	MarketplaceEnabled bool
-	// OperatorLifecycleManagerEnabled indicates whether the
-	// "OperatorLifecycleManager" capability is enabled.
-	OperatorLifecycleManagerEnabled bool
-	// GatewayAPIWithoutOLMEnabled indicates whether the GatewayAPIWithoutOLM
-	// feature gate is enabled, allowing Sail Library-based installation.
-	GatewayAPIWithoutOLMEnabled bool
-
 	// ModeAccessor is the shared mode accessor that this controller
 	// updates after computing CRD management conditions. May be nil
 	// when the management mode gate is disabled.
 	ModeAccessor *operatorcontroller.GatewayAPIModeAccessor
 
 	// SailUninstaller is called to uninstall the CIO-managed Istio
-	// instance when transitioning to Unmanaged mode. May be nil when
-	// the Sail Library is not in use.
+	// instance when transitioning to Unmanaged mode. May be nil, in
+	// which case no uninstall is performed.
 	SailUninstaller SailUninstaller
 
 	// DependentControllers is a list of controllers that watch Gateway API
@@ -416,18 +406,6 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		if r.managementModeEnabled() {
 			updateUnmanagedCRDsMetric(crdNames)
 		}
-	}
-
-	// The subscriptions resource only exists if the
-	// "OperatorLifecycleManager" capability is enabled, and the default
-	// catalog only exists if the "marketplace" capability is enabled.  We
-	// cannot install OSSM via OLM if the subscriptions resource or default
-	// catalog does not exist. However, when the GatewayAPIWithoutOLM feature
-	// is enabled, we can install Istio directly using the Sail Library.
-	useOLM := r.config.MarketplaceEnabled && r.config.OperatorLifecycleManagerEnabled
-	useSailLibrary := r.config.GatewayAPIWithoutOLMEnabled
-	if !useOLM && !useSailLibrary {
-		return reconcile.Result{}, nil
 	}
 
 	// When the management mode gate is enabled, dependent controllers

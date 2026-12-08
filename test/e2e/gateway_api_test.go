@@ -108,11 +108,6 @@ var defaultRoutename = ""
 // so that they run via the openshift/release test configuration.
 func TestGatewayAPI(t *testing.T) {
 
-	gatewayAPIWithoutOLMEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIWithoutOLM)
-	if err != nil {
-		t.Fatalf("error checking without olm feature gate enabled status: %v", err)
-	}
-
 	gatewayAPIManagementModeFGEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
 	if err != nil {
 		t.Fatalf("error checking GatewayAPIManagementMode feature gate enabled status: %v", err)
@@ -132,20 +127,15 @@ func TestGatewayAPI(t *testing.T) {
 			}
 			t.Errorf("failed to delete gateway %q: %v", testGateway.Name, err)
 		}
-		// TODO: Uninstall OSSM after test is completed.
 	})
 
 	t.Run("testGatewayAPIResources", testGatewayAPIResources)
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
-	if gatewayAPIWithoutOLMEnabled {
-		t.Run("testGatewayAPIIstioInstallationSailLibrary", testGatewayAPIIstioInstallationSailLibrary)
-		t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
-		t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
-		t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
-	} else {
-		t.Run("testGatewayAPIIstioInstallationOLM", testGatewayAPIIstioInstallationOLM)
-	}
+	t.Run("testGatewayAPIIstioInstallationSailLibrary", testGatewayAPIIstioInstallationSailLibrary)
+	t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
+	t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
+	t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
 	t.Run("testGatewayAPIDNS", testGatewayAPIDNS)
 	t.Run("testGatewayAPIDNSListenerUpdate", testGatewayAPIDNSListenerUpdate)
 	t.Run("testGatewayAPIDNSListenerWithNoHostname", testGatewayAPIDNSListenerWithNoHostname)
@@ -170,9 +160,7 @@ func TestGatewayAPI(t *testing.T) {
 		t.Run("testGatewayAPIManagementModeUnmanaged", testGatewayAPIManagementModeUnmanaged)
 		t.Run("testGatewayAPIManagementModeTakeover", testGatewayAPIManagementModeTakeover)
 	}
-	if gatewayAPIWithoutOLMEnabled {
-		t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
-	}
+	t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
 
 }
 

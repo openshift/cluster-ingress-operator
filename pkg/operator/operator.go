@@ -140,7 +140,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	if err != nil {
 		return nil, err
 	}
-	gatewayAPIWithoutOLMEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIWithoutOLM)
 	gatewayAPIManagementModeEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIManagementMode)
 	ingressControllerDCMEnabled := featureGates.Enabled(features.FeatureGateIngressControllerDynamicConfigurationManager)
 	featureMultiHAProxyEnabled := featureGates.Enabled(features.FeatureGateIngressControllerMultipleHAProxyVersions)
@@ -267,8 +266,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		OperatorReleaseVersion:          config.OperatorReleaseVersion,
 		MarketplaceEnabled:              marketplaceEnabled,
 		OperatorLifecycleManagerEnabled: olmEnabled,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
-		GatewayAPIOperatorVersion:       config.GatewayAPIOperatorVersion,
 		ModeAccessor:                    modeAccessor,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to create status controller: %v", err)
@@ -359,7 +356,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		GatewayAPIOperatorCatalog:       config.GatewayAPIOperatorCatalog,
 		GatewayAPIOperatorChannel:       config.GatewayAPIOperatorChannel,
 		GatewayAPIOperatorVersion:       config.GatewayAPIOperatorVersion,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
 		OperatorLifecycleManagerEnabled: olmEnabled,
 		IstioVersion:                    config.IstioVersion,
 		Context:                         ctx,
@@ -399,11 +395,8 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 
 	// Set up the gatewayapi controller.
 	if _, err := gatewayapicontroller.New(mgr, gatewayapicontroller.Config{
-		MarketplaceEnabled:              marketplaceEnabled,
-		OperatorLifecycleManagerEnabled: olmEnabled,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
-		ModeAccessor:                    modeAccessor,
-		SailUninstaller:                 sailUninstaller,
+		ModeAccessor:    modeAccessor,
+		SailUninstaller: sailUninstaller,
 		DependentControllers: []controller.Controller{
 			gatewayClassController,
 			gatewayServiceDNSController,

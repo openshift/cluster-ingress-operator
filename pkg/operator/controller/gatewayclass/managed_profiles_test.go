@@ -71,7 +71,7 @@ func managedProfileTestReconciler(t *testing.T, objects ...client.Object) *recon
 	mode.SetCRDsEstablished(true)
 
 	// The cache reads through the same fake client so seeded objects are visible.
-	return &reconciler{client: client, cache: &testutil.FakeCache{Informers: informers, Reader: client}, recorder: record.NewFakeRecorder(10), modeAccessor: mode, config: Config{OperandNamespace: operatorcontroller.DefaultOperandNamespace, GatewayAPIWithoutOLMEnabled: true}, sailInstaller: &fakeSailInstaller{}}
+	return &reconciler{client: client, cache: &testutil.FakeCache{Informers: informers, Reader: client}, recorder: record.NewFakeRecorder(10), modeAccessor: mode, config: Config{OperandNamespace: operatorcontroller.DefaultOperandNamespace}, sailInstaller: &fakeSailInstaller{}}
 }
 
 // blockManagedProfileDependents puts a gate-enabled accessor into Unmanaged mode.

@@ -21,7 +21,6 @@ import (
 
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	sailv1 "github.com/istio-ecosystem/sail-operator/api/v1"
 	"github.com/istio-ecosystem/sail-operator/chart"
 	"github.com/istio-ecosystem/sail-operator/pkg/install"
 	"github.com/istio-ecosystem/sail-operator/resources"
@@ -29,7 +28,6 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/util/retry"
@@ -89,10 +87,10 @@ const (
 	// gatewayProxyContainerName is the name of the proxy container
 	// in gateway deployments managed by Istio.
 	gatewayProxyContainerName = "istio-proxy"
-	// sailLibraryFinalizer is added to GatewayClasses using Sail Library installation.
-	// When a GatewayClass with this finalizer is deleted:
-	// 1. Sail Library mode: Uninstall Istio if this is the last GatewayClass, then remove finalizer
-	// 2. Downgrade to OLM: Clean up Sail Library status and finalizer (then OLM takes over Istio)
+	// sailLibraryFinalizer is added to GatewayClasses that the operator
+	// manages.  When such a GatewayClass is deleted, the operator uninstalls
+	// Istio if it is the last user-created GatewayClass and then removes the
+	// finalizer.
 	sailLibraryFinalizer = "openshift.io/ingress-operator-sail-finalizer"
 )
 
@@ -103,7 +101,6 @@ type extraIstioConfig struct {
 }
 
 var log = logf.Logger.WithName(controllerName)
-var gatewayClassController controller.Controller
 
 // NewUnmanaged creates and returns a controller that watches gatewayclasses and
 // installs and configures Istio.  This is an unmanaged controller, which means
@@ -143,23 +140,6 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 		return nil, nil, err
 	}
 
-	isOurInstallPlan := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		installPlan := o.(*operatorsv1alpha1.InstallPlan)
-		if len(installPlan.Spec.ClusterServiceVersionNames) > 0 {
-			if slices.Contains(installPlan.Spec.ClusterServiceVersionNames, config.GatewayAPIOperatorVersion) {
-				return true
-			}
-		}
-		return false
-	})
-	// Check if an InstallPlan is ready for approval. This requires that both the spec.approved field is false and that
-	// the status.phase is "RequiresApproval" to make sure OLM is done modifying the InstallPlan before it can be
-	// approved.
-	isInstallPlanReadyForApproval := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		installPlan := o.(*operatorsv1alpha1.InstallPlan)
-		return !installPlan.Spec.Approved && installPlan.Status.Phase == operatorsv1alpha1.InstallPlanPhaseRequiresApproval
-	})
-
 	// Watch for the InferencePool CRD to determine whether to enable
 	// Gateway API Inference Extension (GIE) on the Istio control-plane.
 	isInferencepoolCrd := predicate.NewPredicateFuncs(func(o client.Object) bool {
@@ -182,75 +162,72 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 		return nil, nil, err
 	}
 
-	if !config.GatewayAPIWithoutOLMEnabled {
-		isServiceMeshSubscription := predicate.NewPredicateFuncs(func(o client.Object) bool {
-			return o.GetName() == operatorcontroller.ServiceMeshOperatorSubscriptionName().Name
-		})
-		if err = c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.Subscription{},
-			reconciler.enqueueRequestForSomeGatewayClass(), isServiceMeshSubscription, dependentPred)); err != nil {
-			return nil, nil, err
-		}
-		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.InstallPlan{}, reconciler.enqueueRequestForSomeGatewayClass(), isOurInstallPlan, isInstallPlanReadyForApproval, dependentPred)); err != nil {
-			return nil, nil, err
-		}
-	} else {
-		// Start the Sail Library's background reconciliation loop (runs in a goroutine).
-		// Returns a notification channel that signals when library reconciliation completes,
-		// allowing us to update GatewayClass status conditions accordingly.
-		installer, err := install.New(mgr.GetConfig(), resources.FS, chart.CRDsFS,
-			install.WithCRDOwnershipLabel(operatorcontroller.IngressOperatorOwnedAnnotation, "true"),
-		)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to initialize sail-operator installation library: %w", err)
-		}
-		notifyCh, err := installer.Start(config.Context)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to start sail-operator installation library: %w", err)
-		}
-		reconciler.sailInstaller = installer
+	// Start the Sail Library's background reconciliation loop (runs in a goroutine).
+	// Returns a notification channel that signals when library reconciliation completes,
+	// allowing us to update GatewayClass status conditions accordingly.
+	installer, err := install.New(mgr.GetConfig(), resources.FS, chart.CRDsFS,
+		install.WithCRDOwnershipLabel(operatorcontroller.IngressOperatorOwnedAnnotation, "true"),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to initialize sail-operator installation library: %w", err)
+	}
+	notifyCh, err := installer.Start(config.Context)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to start sail-operator installation library: %w", err)
+	}
+	reconciler.sailInstaller = installer
 
-		if err := c.Watch(source.Kind[client.Object](operatorCache, &corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(reconciler.requestsForManagedProfileConfigMapDefaults), predicate.NewPredicateFuncs(reconciler.isManagedProfileConfigMapDefaults), dependentPred)); err != nil {
-			return nil, nil, err
-		}
+	if err := c.Watch(source.Kind[client.Object](operatorCache, &corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(reconciler.requestsForManagedProfileConfigMapDefaults), predicate.NewPredicateFuncs(reconciler.isManagedProfileConfigMapDefaults), dependentPred)); err != nil {
+		return nil, nil, err
+	}
 
-		// Reconciliation Triggers with the Sail Library:
-		//
-		// 1. CIO-initiated reconciliation (GatewayClass controller triggers):
-		//    Watches GatewayClass resources, OLM Subscriptions, OLM InstallPlans, and Istio/GIE CRDs.
-		//    All events trigger GatewayClass reconciliation, which computes Options and calls
-		//    sailInstaller.Apply(). For CRD management events (Subscription/InstallPlan/Istio CRD changes),
-		//    we additionally call sailInstaller.Enqueue() to trigger CRD ownership re-evaluation.
-		//
-		// 2. Sail Library-initiated reconciliation (notification channel):
-		//    The Sail Library runs its own reconciliation loop with drift detection for Istio
-		//    Helm-managed resources (Deployments, Services, ConfigMaps, etc.). When reconciliation
-		//    completes (install, uninstall, drift repair, or error), it signals via notifyCh,
-		//    which triggers reconciliation to update GatewayClass status conditions.
-		isIstioCRD := predicate.NewPredicateFuncs(func(o client.Object) bool {
-			return strings.Contains(o.GetName(), "istio.io")
-		})
-		if config.OperatorLifecycleManagerEnabled {
-			isServiceMeshSubscription := predicate.NewPredicateFuncs(func(o client.Object) bool {
-				sub, ok := o.(*operatorsv1alpha1.Subscription)
-				if !ok {
-					return false
+	// Reconciliation Triggers with the Sail Library:
+	//
+	// 1. CIO-initiated reconciliation (GatewayClass controller triggers):
+	//    Watches GatewayClass resources, OLM Subscriptions, OLM InstallPlans, and Istio/GIE CRDs.
+	//    All events trigger GatewayClass reconciliation, which computes Options and calls
+	//    sailInstaller.Apply(). For CRD management events (Subscription/InstallPlan/Istio CRD changes),
+	//    we additionally call sailInstaller.Enqueue() to trigger CRD ownership re-evaluation.
+	//
+	// 2. Sail Library-initiated reconciliation (notification channel):
+	//    The Sail Library runs its own reconciliation loop with drift detection for Istio
+	//    Helm-managed resources (Deployments, Services, ConfigMaps, etc.). When reconciliation
+	//    completes (install, uninstall, drift repair, or error), it signals via notifyCh,
+	//    which triggers reconciliation to update GatewayClass status conditions.
+	isIstioCRD := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return strings.Contains(o.GetName(), "istio.io")
+	})
+	if config.OperatorLifecycleManagerEnabled {
+		isOurInstallPlan := predicate.NewPredicateFuncs(func(o client.Object) bool {
+			installPlan := o.(*operatorsv1alpha1.InstallPlan)
+			if len(installPlan.Spec.ClusterServiceVersionNames) > 0 {
+				if slices.Contains(installPlan.Spec.ClusterServiceVersionNames, config.GatewayAPIOperatorVersion) {
+					return true
 				}
-				return sub.Spec != nil && strings.HasPrefix(sub.Spec.Package, "servicemeshoperator")
-			})
+			}
+			return false
+		})
 
-			if err = c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.Subscription{}, reconciler.enqueueRequestForCRDOwnershipChange(), isServiceMeshSubscription, dependentPred)); err != nil {
-				return nil, nil, err
+		isServiceMeshSubscription := predicate.NewPredicateFuncs(func(o client.Object) bool {
+			sub, ok := o.(*operatorsv1alpha1.Subscription)
+			if !ok {
+				return false
 			}
-			if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.InstallPlan{}, reconciler.enqueueRequestForCRDOwnershipChange(), isOurInstallPlan, dependentPred)); err != nil {
-				return nil, nil, err
-			}
-		}
-		if err := c.Watch(source.Kind[client.Object](operatorCache, &apiextensionsv1.CustomResourceDefinition{}, reconciler.enqueueRequestForCRDOwnershipChange(), isIstioCRD, dependentPred)); err != nil {
+			return sub.Spec != nil && strings.HasPrefix(sub.Spec.Package, "servicemeshoperator")
+		})
+
+		if err = c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.Subscription{}, reconciler.enqueueRequestForCRDOwnershipChange(), isServiceMeshSubscription, dependentPred)); err != nil {
 			return nil, nil, err
 		}
-		if err := c.Watch(&SailLibrarySource[client.Object]{NotifyCh: notifyCh, RequestsFunc: reconciler.requestsForAllManagedGatewayClasses}); err != nil {
+		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.InstallPlan{}, reconciler.enqueueRequestForCRDOwnershipChange(), isOurInstallPlan, dependentPred)); err != nil {
 			return nil, nil, err
 		}
+	}
+	if err := c.Watch(source.Kind[client.Object](operatorCache, &apiextensionsv1.CustomResourceDefinition{}, reconciler.enqueueRequestForCRDOwnershipChange(), isIstioCRD, dependentPred)); err != nil {
+		return nil, nil, err
+	}
+	if err := c.Watch(&SailLibrarySource[client.Object]{NotifyCh: notifyCh, RequestsFunc: reconciler.requestsForAllManagedGatewayClasses}); err != nil {
+		return nil, nil, err
 	}
 
 	// Watch the cluster infrastructure config in case the infrastructure
@@ -290,7 +267,6 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 		}
 	}
 
-	gatewayClassController = c
 	return c, reconciler, nil
 }
 
@@ -307,8 +283,6 @@ type Config struct {
 	GatewayAPIOperatorChannel string
 	// GatewayAPIOperatorVersion is the name and release of the Gateway API implementation to install.
 	GatewayAPIOperatorVersion string
-	// GatewayAPIWithoutOLMEnabled indicates whether the GatewayAPIWithoutOLM feature gate is enabled.
-	GatewayAPIWithoutOLMEnabled bool
 	// OperatorLifecycleManagerEnabled indicates whether the OperatorLifecycleManager capability is enabled.
 	OperatorLifecycleManagerEnabled bool
 	// IstioVersion is the version of Istio to install.
@@ -335,8 +309,6 @@ type reconciler struct {
 	cache    cache.Cache
 	recorder record.EventRecorder
 
-	startIstioWatch sync.Once
-
 	// sailInstaller manages Istio control plane lifecycle (install, upgrade, uninstall) via the sail library.
 	sailInstaller SailLibraryInstaller
 
@@ -349,7 +321,7 @@ type reconciler struct {
 
 	// modeAccessor provides thread-safe access to the resolved Gateway API
 	// management mode. When AllowDependents returns false, the reconciler
-	// skips Sail/OLM installation to prevent resource creation in Unmanaged mode.
+	// skips the Istio installation to prevent resource creation in Unmanaged mode.
 	modeAccessor *operatorcontroller.GatewayAPIModeAccessor
 }
 
@@ -371,85 +343,26 @@ func (r *reconciler) enqueueRequestForCRDOwnershipChange() handler.EventHandler 
 }
 
 // enqueueRequestForSomeGatewayClass enqueues GatewayClass reconciliation.
-// In NoOLM mode, managed GatewayClass profile events enqueue only that
-// GatewayClass profile; all other events fan out to every
-// OpenShift-managed GatewayClass.
-// In OLM mode, it selects the oldest GatewayClass to avoid subscription conflicts.
+// Managed GatewayClass profile events enqueue only that GatewayClass profile;
+// all other events fan out to every OpenShift-managed GatewayClass.
 func (r *reconciler) enqueueRequestForSomeGatewayClass() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(
 		func(ctx context.Context, obj client.Object) []reconcile.Request {
-			if r.config.GatewayAPIWithoutOLMEnabled {
-				// A managed profile event affects only that profile: profiles neither
-				// install nor uninstall Sail.
-				//
-				// Every other event fans out to all OpenShift GatewayClasses because a
-				// reconcile renders the entire set of GatewayClasses — it lists every class
-				// and calls Apply once with all of them. On delete, the removed class
-				// can no longer reconcile itself, so a surviving class must rebuild
-				// the set without it.
-				if gatewayClass, ok := obj.(*gatewayapiv1.GatewayClass); ok && isManagedProfileName(gatewayClass.Name) {
-					return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
-				}
-				// Otherwise, enqueue all OpenShift GatewayClasses, including desired profiles.
-				return r.requestsForAllManagedGatewayClasses(ctx, obj)
+			// A managed profile event affects only that profile: profiles neither
+			// install nor uninstall Sail.
+			//
+			// Every other event fans out to all OpenShift GatewayClasses because a
+			// reconcile renders the entire set of GatewayClasses — it lists every class
+			// and calls Apply once with all of them. On delete, the removed class
+			// can no longer reconcile itself, so a surviving class must rebuild
+			// the set without it.
+			if gatewayClass, ok := obj.(*gatewayapiv1.GatewayClass); ok && isManagedProfileName(gatewayClass.Name) {
+				return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
 			}
-			return r.requestsForSomeGatewayClass(ctx, obj)
+			// Otherwise, enqueue all OpenShift GatewayClasses, including desired profiles.
+			return r.requestsForAllManagedGatewayClasses(ctx, obj)
 		},
 	)
-}
-
-// requestsForSomeGatewayClass returns a reconciliation request for the
-// gatewayclass that has the earliest creation timestamp and that specifies our
-// controller name.
-func (r *reconciler) requestsForSomeGatewayClass(ctx context.Context, _ client.Object) []reconcile.Request {
-	requests := []reconcile.Request{}
-	var gatewayClasses gatewayapiv1.GatewayClassList
-	if err := r.cache.List(ctx, &gatewayClasses); err != nil {
-		log.Error(err, "Failed to list gatewayclasses")
-
-		return requests
-	}
-
-	var (
-		found  bool
-		oldest metav1.Time
-		name   string
-	)
-	for i := range gatewayClasses.Items {
-		if gatewayClasses.Items[i].Spec.ControllerName != operatorcontroller.OpenShiftGatewayClassControllerName {
-			continue
-		}
-
-		// If we ever added the sail library finalizer, this means this is a rollback so
-		// we need to be sure that the OLM process removes the finalizer and the status
-		if controllerutil.ContainsFinalizer(&gatewayClasses.Items[i], sailLibraryFinalizer) {
-			request := reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: "",
-					Name:      gatewayClasses.Items[i].Name,
-				},
-			}
-			requests = append(requests, request)
-			continue
-		}
-
-		ctime := gatewayClasses.Items[i].CreationTimestamp
-		if !found || ctime.Before(&oldest) {
-			found, oldest, name = true, ctime, gatewayClasses.Items[i].Name
-		}
-	}
-
-	if found {
-		request := reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Namespace: "", // GatewayClass is cluster-scoped.
-				Name:      name,
-			},
-		}
-		requests = append(requests, request)
-	}
-
-	return requests
 }
 
 // requestsForAllManagedGatewayClasses enqueues all GatewayClasses managed by this controller.
@@ -483,127 +396,20 @@ func (r *reconciler) requestsForAllManagedGatewayClasses(ctx context.Context, _ 
 
 // Reconcile expects request to refer to a GatewayClass and creates or
 // reconciles an Istio deployment.
-func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
-	if r.config.GatewayAPIWithoutOLMEnabled {
-		result, err := r.reconcileWithSailLibrary(ctx, request)
+func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (result reconcile.Result, err error) {
+	// Managed profile syncing and GatewayClass deletion return retryable
+	// errors while they wait for dependent resources; requeue those instead
+	// of reporting them as failures.  The conversion is deferred so that it
+	// covers every return path below.
+	defer func() {
 		if retry, ok := err.(retryable.Error); ok {
 			log.Error(retry, "got retryable error; requeueing", "after", retry.After())
-			return reconcile.Result{RequeueAfter: retry.After()}, nil
+			result, err = reconcile.Result{RequeueAfter: retry.After()}, nil
 		}
-		return result, err
-	}
-	return r.reconcileWithOLM(ctx, request)
-}
+	}()
 
-// reconcileWithOLM reconciles a GatewayClass using OLM to install OSSM,
-// which then manages an Istio CR for the Istio installation.
-func (r *reconciler) reconcileWithOLM(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
-	log.Info("reconciling with OLM", "request", request)
-	var errs []error
+	log.Info("reconciling", "request", request)
 
-	var infraConfig configv1.Infrastructure
-	if err := r.cache.Get(ctx, types.NamespacedName{Name: "cluster"}, &infraConfig); err != nil {
-		return reconcile.Result{}, err
-	}
-
-	gatewayclass := &gatewayapiv1.GatewayClass{}
-	if err := r.cache.Get(ctx, request.NamespacedName, gatewayclass); err != nil {
-		if errors.IsNotFound(err) {
-			return reconcile.Result{}, nil
-		}
-		return reconcile.Result{}, err
-	}
-
-	// Downgrade scenario: transitioning from Sail Library installation back to OLM-based installation.
-	// Clean up Sail Library finalizers and status to allow OLM to take over.
-	updatedGatewayClass := gatewayclass.DeepCopy()
-	if controllerutil.ContainsFinalizer(updatedGatewayClass, sailLibraryFinalizer) {
-		removeSailInstallConditions(&updatedGatewayClass.Status.Conditions)
-		if err := r.client.Status().Patch(ctx, updatedGatewayClass, client.MergeFrom(gatewayclass)); err != nil {
-			log.Error(err, "error patching the gatewayclass status")
-			return reconcile.Result{}, err
-		}
-		controllerutil.RemoveFinalizer(updatedGatewayClass, sailLibraryFinalizer)
-		if err := r.client.Patch(ctx, updatedGatewayClass, client.MergeFrom(gatewayclass)); err != nil {
-			log.Error(err, "failed to remove finalizer from gatewayclass")
-			return reconcile.Result{}, err
-		}
-
-		return reconcile.Result{}, nil // Removing the finalizer should kick a new reconciliation
-	}
-
-	// Skip OLM installation when the management mode does not allow
-	// dependents. The downgrade (Sail -> OLM) cleanup above still runs
-	// so that finalizer removal proceeds even in Unmanaged mode.
-	if !r.modeAccessor.AllowDependents() {
-		log.Info("Management mode does not allow dependents, skipping OLM installation", "gatewayclass", gatewayclass.Name)
-		return reconcile.Result{}, nil
-	}
-
-	ossmCatalog := r.config.GatewayAPIOperatorCatalog
-	if v, ok := gatewayclass.Annotations[subscriptionCatalogOverrideAnnotationKey]; ok {
-		ossmCatalog = v
-	}
-	ossmChannel := r.config.GatewayAPIOperatorChannel
-	if v, ok := gatewayclass.Annotations[subscriptionChannelOverrideAnnotationKey]; ok {
-		ossmChannel = v
-	}
-	ossmVersion := r.config.GatewayAPIOperatorVersion
-	if v, ok := gatewayclass.Annotations[subscriptionVersionOverrideAnnotationKey]; ok {
-		ossmVersion = v
-	}
-
-	_, subscription, err := r.ensureServiceMeshOperatorSubscription(ctx, ossmCatalog, ossmChannel, ossmVersion)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("failed to ensure ServiceMeshOperatorSubscription: %w", err))
-	} else if subscription == nil {
-		log.Info("No OSSM subscription available; skipping install plan enforcement")
-	} else if _, ok := subscription.Annotations[operatorcontroller.IngressOperatorOwnedAnnotation]; !ok {
-		log.Info("Found an existing OSSM subscription with another owner; installation skipped",
-			"namespace", subscription.Namespace, "name", subscription.Name)
-	} else {
-		if _, _, err := r.ensureServiceMeshOperatorInstallPlan(ctx, ossmVersion); err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	istioVersion := r.config.IstioVersion
-	if v, ok := gatewayclass.Annotations[istioVersionOverrideAnnotationKey]; ok {
-		istioVersion = v
-	}
-	var gatewayclasses gatewayapiv1.GatewayClassList
-	if err := r.cache.List(ctx, &gatewayclasses, client.MatchingFields{operatorcontroller.GatewayClassIndexFieldName: operatorcontroller.OpenShiftGatewayClassControllerName}); err != nil {
-		return reconcile.Result{}, err
-	}
-
-	if _, _, err := r.ensureIstioOLM(ctx, gatewayclass, istioVersion, gatewayclasses.Items, &infraConfig); err != nil {
-		errs = append(errs, err)
-	} else {
-		// The OSSM operator installs the istios.sailoperator.io CRD.
-		// We must create the watch for this resource only after the
-		// operator is installed.  We use sync.Once here to start the
-		// watch for istios only once.
-		r.startIstioWatch.Do(func() {
-			isOurIstio := predicate.NewPredicateFuncs(func(o client.Object) bool {
-				return o.GetName() == operatorcontroller.IstioName(r.config.OperandNamespace).Name
-			})
-			if err = gatewayClassController.Watch(source.Kind[client.Object](r.cache, &sailv1.Istio{}, r.enqueueRequestForSomeGatewayClass(), isOurIstio)); err != nil {
-				log.Error(err, "failed to watch istios.sailoperator.io", "request", request)
-				errs = append(errs, err)
-			}
-		})
-	}
-	if _, _, err := r.ensureIstiodNetworkPolicy(ctx); err != nil {
-		errs = append(errs, err)
-	}
-
-	return reconcile.Result{}, utilerrors.NewAggregate(errs)
-}
-
-// reconcileWithSailLibrary reconciles a GatewayClass using the Sail Library
-// for direct Helm-based installation of Istio.
-func (r *reconciler) reconcileWithSailLibrary(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
-	log.Info("reconciling with sail library", "request", request)
 	// Sync managed profiles separately, including before the profile's
 	// GatewayClass exists. When no user-created GatewayClasses remain, this
 	// deletes the profile unless another controller owns the reserved name.
@@ -756,7 +562,7 @@ func (r *reconciler) UninstallSail(ctx context.Context) error {
 	r.sailLifecycleMu.Lock()
 	defer r.sailLifecycleMu.Unlock()
 
-	// OLM path: sailInstaller is nil, nothing to uninstall
+	// Nothing to uninstall if no installer was configured.
 	if r.sailInstaller == nil {
 		return nil
 	}
