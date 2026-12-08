@@ -14,6 +14,7 @@ import (
 	operatorv1 "github.com/openshift/api/operator/v1"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	"github.com/openshift/cluster-ingress-operator/pkg/operator/controller/ingress"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -1098,6 +1099,39 @@ func Test_computeOperatorProgressingCondition_modeTransition(t *testing.T) {
 				if !strings.Contains(actual.Message, tc.expectInMessage) {
 					t.Errorf("expected message to contain %q, got %q", tc.expectInMessage, actual.Message)
 				}
+			}
+		})
+	}
+}
+
+func Test_isOrphanedOSSMSubscriptionCandidate(t *testing.T) {
+	subscription := func(namespace, pkg string, owned bool) *operatorsv1alpha1.Subscription {
+		s := &operatorsv1alpha1.Subscription{
+			ObjectMeta: metav1.ObjectMeta{Name: "servicemeshoperator3", Namespace: namespace},
+			Spec:       &operatorsv1alpha1.SubscriptionSpec{Package: pkg},
+		}
+		if owned {
+			s.Annotations = map[string]string{operatorcontroller.IngressOperatorOwnedAnnotation: ""}
+		}
+		return s
+	}
+	ns, pkg := operatorcontroller.OpenshiftOperatorNamespace, operatorcontroller.ServiceMeshOperatorSubscriptionPackage
+	testCases := []struct {
+		name     string
+		object   client.Object
+		expected bool
+	}{
+		{name: "operator-owned OSSM subscription", object: subscription(ns, pkg, true), expected: true},
+		{name: "OSSM subscription after the owned annotation is removed", object: subscription(ns, pkg, false), expected: true},
+		{name: "OSSM subscription in another namespace", object: subscription("foo", pkg, true), expected: false},
+		{name: "subscription for another package", object: subscription(ns, "sailoperator", true), expected: false},
+		{name: "subscription without a spec", object: &operatorsv1alpha1.Subscription{ObjectMeta: metav1.ObjectMeta{Namespace: ns}}, expected: false},
+		{name: "object that is not a subscription", object: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns}}, expected: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if actual := isOrphanedOSSMSubscriptionCandidate(tc.object); actual != tc.expected {
+				t.Errorf("expected %t, got %t", tc.expected, actual)
 			}
 		})
 	}

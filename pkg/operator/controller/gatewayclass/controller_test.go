@@ -106,84 +106,6 @@ func Test_Reconcile(t *testing.T) {
 		}
 	}
 
-	istio := func(version string, gieEnabled bool, proxyconfig map[string]string, gatewayclassesConfig json.RawMessage) *sailv1.Istio {
-		ret := &sailv1.Istio{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "openshift-gateway",
-			},
-			Spec: sailv1.IstioSpec{
-				UpdateStrategy: &sailv1.IstioUpdateStrategy{
-					Type: "InPlace",
-				},
-				Namespace: "openshift-ingress",
-				Values: &sailv1.Values{
-					Global: &sailv1.GlobalConfig{
-						DefaultPodDisruptionBudget: &sailv1.DefaultPodDisruptionBudgetConfig{
-							Enabled: ptr.To(false),
-						},
-						IstioNamespace:    ptr.To("openshift-ingress"),
-						PriorityClassName: ptr.To("system-cluster-critical"),
-						TrustBundleName:   ptr.To("openshift-gw-ca-root-cert"),
-					},
-					Pilot: &sailv1.PilotConfig{
-						Cni: &sailv1.CNIUsageConfig{
-							Enabled: ptr.To(false),
-						},
-						Enabled: ptr.To(true),
-						Env: map[string]string{
-							"PILOT_ENABLE_GATEWAY_API":                         "true",
-							"PILOT_ENABLE_ALPHA_GATEWAY_API":                   "false",
-							"PILOT_ENABLE_GATEWAY_API_STATUS":                  "true",
-							"PILOT_ENABLE_GATEWAY_API_DEPLOYMENT_CONTROLLER":   "true",
-							"PILOT_ENABLE_GATEWAY_API_GATEWAYCLASS_CONTROLLER": "false",
-							"PILOT_GATEWAY_API_DEFAULT_GATEWAYCLASS_NAME":      "openshift-default",
-							"PILOT_GATEWAY_API_CONTROLLER_NAME":                "openshift.io/gateway-controller/v1",
-							"PILOT_MULTI_NETWORK_DISCOVER_GATEWAY_API":         "false",
-							"ENABLE_GATEWAY_API_MANUAL_DEPLOYMENT":             "false",
-							"PILOT_ENABLE_GATEWAY_API_CA_CERT_ONLY":            "true",
-							"PILOT_ENABLE_CA_CRL":                              "false",
-							"PILOT_ENABLE_GATEWAY_API_COPY_LABELS_ANNOTATIONS": "false",
-							"PILOT_IGNORE_RESOURCES":                           "udproutes.gateway.networking.k8s.io",
-						},
-						ExtraContainerArgs: []string{},
-						PodAnnotations: map[string]string{
-							"target.workload.openshift.io/management": `{"effect": "PreferredDuringScheduling"}`,
-						},
-					},
-					SidecarInjectorWebhook: &sailv1.SidecarInjectorConfig{
-						EnableNamespacesByDefault: ptr.To(false),
-					},
-					MeshConfig: &sailv1.MeshConfig{
-						AccessLogFile: ptr.To("/dev/stdout"),
-						DefaultConfig: &sailv1.MeshConfigProxyConfig{
-							ProxyHeaders: &sailv1.ProxyConfigProxyHeaders{
-								Server: &sailv1.ProxyConfigProxyHeadersServer{
-									Disabled: ptr.To(true),
-								},
-								EnvoyDebugHeaders: &sailv1.ProxyConfigProxyHeadersEnvoyDebugHeaders{
-									Disabled: ptr.To(true),
-								},
-								MetadataExchangeHeaders: &sailv1.ProxyConfigProxyHeadersMetadataExchangeHeaders{
-									Mode: sailv1.ProxyConfigProxyHeadersMetadataExchangeModeInMesh,
-								},
-							},
-							ProxyMetadata: proxyconfig,
-						},
-						IngressControllerMode: sailv1.MeshConfigIngressControllerModeOff,
-					},
-				},
-				Version: version,
-			},
-		}
-
-		if gieEnabled {
-			ret.Spec.Values.Pilot.Env["ENABLE_GATEWAY_API_INFERENCE_EXTENSION"] = "true"
-		}
-		ret.Spec.Values.GatewayClasses = gatewayclassesConfig
-
-		return ret
-	}
-
 	gatewayclassesConfig := func(config string, gatewayclasses ...string) json.RawMessage {
 		payload := make(map[string]json.RawMessage, len(gatewayclasses))
 		for _, name := range gatewayclasses {
@@ -217,14 +139,6 @@ func Test_Reconcile(t *testing.T) {
 	}
 	gatewayclassConfig := func(minReplicas int) string {
 		return fmt.Sprintf(`{"deployment":{"spec":{"template":{"spec":{"containers":[{"name":"istio-proxy","terminationMessagePolicy":"FallbackToLogsOnError"}]}}}},"horizontalPodAutoscaler":{"spec":{"maxReplicas":10,"minReplicas":%d}}}`, minReplicas)
-	}
-
-	istioRevision := func() *sailv1.IstioRevision {
-		return &sailv1.IstioRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "openshift-gateway",
-			},
-		}
 	}
 
 	gatewayClass := func(name string, finalizer bool, annotations map[string]string, conditions []metav1.Condition, deletionTimestamp bool) *gatewayapiv1.GatewayClass {
@@ -462,44 +376,7 @@ func Test_Reconcile(t *testing.T) {
 			expectedSailLibraryOptions: &install.Options{},
 		},
 		{
-			name:              "Sail Library: migrates old Istio CR instances",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", true, nil, nil, false),
-				istioCRD(),
-				istio("v1.24.4", true, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-			},
-			expectPatched: []client.Object{},
-			expectDelete: []client.Object{
-				istio("v1.24.4", true, nil, gatewayclassesConfig(gatewayclassConfig(2), "openshift-default")),
-			},
-			expectedResult: reconcile.Result{
-				RequeueAfter: 5 * time.Second,
-			},
-			expectedSailLibraryOptions: &install.Options{},
-		},
-		{
-			name:              "Sail Library: migration waiting for IstioRevision cleanup",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
-			existingObjects: []client.Object{
-				infraConfig(configv1.HighlyAvailableTopologyMode),
-				gatewayClass("openshift-default", true, nil, nil, false),
-				istioCRD(),
-				istioRevisionCRD(),
-				istioRevision(),
-			},
-			expectPatched: []client.Object{},
-			expectDelete:  []client.Object{},
-			expectedResult: reconcile.Result{
-				RequeueAfter: 5 * time.Second,
-			},
-			expectedSailLibraryOptions: &install.Options{},
-		},
-		{
-			name:              "Sail Library: migration complete, proceed with install",
+			name:              "Sail Library: leftover sailoperator.io CRDs do not block installation",
 			fakeSailInstaller: &fakeSailInstaller{},
 			request:           req("openshift-default"),
 			existingObjects: []client.Object{
@@ -508,6 +385,25 @@ func Test_Reconcile(t *testing.T) {
 				istioCRD(),
 				istioRevisionCRD(),
 			},
+			expectCreate: []client.Object{
+				manifests.IstiodAllowNetworkPolicy(),
+			},
+			expectedStatusPatched: []client.Object{
+				gatewayClass("openshift-default", true, nil, installedConditions(), false),
+			},
+			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+		},
+		{
+			name:              "Sail Library: leftover Istio CR does not block installation and is not deleted",
+			fakeSailInstaller: &fakeSailInstaller{},
+			request:           req("openshift-default"),
+			existingObjects: []client.Object{
+				infraConfig(configv1.HighlyAvailableTopologyMode),
+				gatewayClass("openshift-default", true, nil, nil, false),
+				istioCRD(),
+				&sailv1.Istio{ObjectMeta: metav1.ObjectMeta{Name: operatorcontroller.IstioName("").Name}},
+			},
+			expectDelete: []client.Object{},
 			expectCreate: []client.Object{
 				manifests.IstiodAllowNetworkPolicy(),
 			},
@@ -1016,12 +912,9 @@ func Test_Reconcile(t *testing.T) {
 				client: cl,
 				cache:  cache,
 				config: Config{
-					OperatorNamespace:         "openshift-ingress-operator",
-					OperandNamespace:          "openshift-ingress",
-					GatewayAPIOperatorCatalog: "redhat-operators",
-					GatewayAPIOperatorChannel: "stable",
-					GatewayAPIOperatorVersion: "servicemeshoperator3.v3.0.1",
-					IstioVersion:              "v1.24.4",
+					OperatorNamespace: "openshift-ingress-operator",
+					OperandNamespace:  "openshift-ingress",
+					IstioVersion:      "v1.24.4",
 				},
 				modeAccessor: testModeAccessor,
 			}
@@ -1053,7 +946,6 @@ func Test_Reconcile(t *testing.T) {
 				cmpopts.IgnoreFields(metav1.ObjectMeta{}, "ResourceVersion", "OwnerReferences", "DeletionTimestamp"),
 				cmpopts.IgnoreFields(metav1.TypeMeta{}, "Kind", "APIVersion"),
 				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "Message"),
-				cmpopts.IgnoreFields(operatorsv1alpha1.SubscriptionSpec{}, "Config"),
 				cmpopts.IgnoreFields(apiextensionsv1.CustomResourceDefinition{}, "Spec"),
 			}
 			if diff := cmp.Diff(tc.expectCreate, cl.Added, cmpOpts...); diff != "" {

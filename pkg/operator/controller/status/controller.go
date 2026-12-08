@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	sailv1 "github.com/istio-ecosystem/sail-operator/api/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	rbacv1 "k8s.io/api/rbac/v1"
 
@@ -64,8 +63,6 @@ const (
 	// gatewayclassesResourceName is the name of the Gateway API
 	// gatewayclasses CRD.
 	gatewayclassesResourceName = "gatewayclasses.gateway.networking.k8s.io"
-	// istiosResourceName is the name of the Sail Operator istios CRD.
-	istiosResourceName = "istios.sailoperator.io"
 
 	controllerName = "status_controller"
 )
@@ -87,15 +84,7 @@ var (
 
 	// relatedObjectsCRDs is a set of names of CRDs that we add to
 	// relatedObjects if they exist.
-	relatedObjectsCRDs = sets.New[string](gatewaysResourceName, gatewayclassesResourceName, istiosResourceName)
-
-	// ossmSubscriptions lists the package names for all OLM subscriptions that are known to conflict with the
-	// subscription to OSSM3 created by the Ingress Operator.
-	ossmSubscriptions = sets.New[string](
-		"sailoperator",
-		"servicemeshoperator",
-		"servicemeshoperator3",
-	)
+	relatedObjectsCRDs = sets.New[string](gatewaysResourceName, gatewayclassesResourceName)
 )
 
 // New creates the status controller. This is the controller that handles all
@@ -107,22 +96,10 @@ var (
 // in case something else updates or deletes it.
 func New(mgr manager.Manager, config Config) (controller.Controller, error) {
 	operatorCache := mgr.GetCache()
-	// The status controller needs to be aware of conflicting OLM subscriptions in any namespace. In order to
-	// prevent ballooning the main cache to watch all namespaces on all its informers, create a separate cache for
-	// tracking OLM subscriptions across all namespaces.
-	var subscriptionCache cache.Cache
-	var err error
-	if config.OperatorLifecycleManagerEnabled {
-		if subscriptionCache, err = cache.New(mgr.GetConfig(), cache.Options{}); err != nil {
-			return nil, err
-		}
-		mgr.Add(subscriptionCache)
-	}
 	reconciler := &reconciler{
-		config:            config,
-		client:            mgr.GetClient(),
-		cache:             operatorCache,
-		subscriptionCache: subscriptionCache,
+		config: config,
+		client: mgr.GetClient(),
+		cache:  operatorCache,
 	}
 	c, err := controller.New(controllerName, mgr, controller.Options{Reconciler: reconciler})
 	if err != nil {
@@ -181,27 +158,15 @@ func New(mgr manager.Manager, config Config) (controller.Controller, error) {
 		return nil, err
 	}
 
-	// If the "GatewayAPI" and "GatewayAPIController" featuregates are
-	// enabled, watch subscriptions so that this controller can update
-	// status when the OSSM subscription is created or updated.  Note that
-	// the subscriptions resource only exists if the
+	// Watch the OSSM subscription in the openshift-operators namespace so
+	// that status reports an operator-owned subscription that the earlier
+	// OLM-based installation left behind.  Update events are included so
+	// that removing the owned annotation clears the report promptly.  Note
+	// that the subscriptions resource only exists if the
 	// "OperatorLifecycleManager" capability is enabled, so we cannot watch
 	// it if the capability is not enabled.
 	if config.OperatorLifecycleManagerEnabled {
-		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.Subscription{}, handler.EnqueueRequestsFromMapFunc(toDefaultIngressController), predicate.Funcs{
-			CreateFunc: func(e event.CreateEvent) bool {
-				return e.Object.GetNamespace() == operatorcontroller.OpenshiftOperatorNamespace
-			},
-			UpdateFunc: func(e event.UpdateEvent) bool {
-				return false
-			},
-			DeleteFunc: func(e event.DeleteEvent) bool {
-				return e.Object.GetNamespace() == operatorcontroller.OpenshiftOperatorNamespace
-			},
-			GenericFunc: func(e event.GenericEvent) bool {
-				return false
-			},
-		})); err != nil {
+		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorsv1alpha1.Subscription{}, handler.EnqueueRequestsFromMapFunc(toDefaultIngressController), predicate.NewPredicateFuncs(isOrphanedOSSMSubscriptionCandidate))); err != nil {
 			return nil, err
 		}
 		if err := c.Watch(source.Kind[client.Object](operatorCache, &apiextensionsv1.CustomResourceDefinition{}, handler.EnqueueRequestsFromMapFunc(toDefaultIngressController), predicate.Funcs{
@@ -220,20 +185,22 @@ func New(mgr manager.Manager, config Config) (controller.Controller, error) {
 		})); err != nil {
 			return nil, err
 		}
-
-		isOSSMSubscription := predicate.NewPredicateFuncs(func(o client.Object) bool {
-			subscription, ok := o.(*operatorsv1alpha1.Subscription)
-			if !ok || subscription.Spec == nil {
-				return false
-			}
-			return ossmSubscriptions.Has(subscription.Spec.Package)
-		})
-		if err := c.Watch(source.Kind[client.Object](reconciler.subscriptionCache, &operatorsv1alpha1.Subscription{}, handler.EnqueueRequestsFromMapFunc(toDefaultIngressController), isOSSMSubscription)); err != nil {
-			return nil, err
-		}
 	}
 
 	return c, nil
+}
+
+// isOrphanedOSSMSubscriptionCandidate returns true for the OSSM subscription
+// in the openshift-operators namespace, which is where the earlier OLM-based
+// installation created its subscription.  Ownership is checked when status is
+// computed so that removing the owned annotation still triggers a recompute.
+func isOrphanedOSSMSubscriptionCandidate(o client.Object) bool {
+	subscription, ok := o.(*operatorsv1alpha1.Subscription)
+	if !ok || subscription.Spec == nil {
+		return false
+	}
+	return subscription.Namespace == operatorcontroller.OpenshiftOperatorNamespace &&
+		subscription.Spec.Package == operatorcontroller.ServiceMeshOperatorSubscriptionPackage
 }
 
 // registerGatewayAPIIngressWatch watches the operator Ingress singleton so
@@ -272,9 +239,6 @@ type Config struct {
 	// ControlPlaneTopology scopes the zero-worker startup exception and Node
 	// watch to hosted clusters with an external control plane.
 	ControlPlaneTopology configv1.TopologyMode
-	// MarketplaceEnabled indicates whether the "marketplace" capability is
-	// enabled.
-	MarketplaceEnabled bool
 	// OperatorLifecycleManagerEnabled indicates whether the
 	// "OperatorLifecycleManager" capability is enabled.
 	OperatorLifecycleManagerEnabled bool
@@ -302,9 +266,8 @@ type IngressOperatorStatusExtension struct {
 type reconciler struct {
 	config Config
 
-	client            client.Client
-	cache             cache.Cache
-	subscriptionCache cache.Cache
+	client client.Client
+	cache  cache.Cache
 }
 
 // Reconcile computes the operator's current status and therefrom creates or
@@ -414,12 +377,6 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		})
 	}
 
-	if state.haveIstiosResource {
-		related = append(related, configv1.ObjectReference{
-			Group:    sailv1.GroupVersion.Group,
-			Resource: "istios",
-		})
-	}
 	if state.haveGatewayclassesResource {
 		related = append(related, configv1.ObjectReference{
 			Group:    gatewayapiv1.GroupName,
@@ -531,8 +488,6 @@ type operatorState struct {
 	DNSRecords                   []iov1.DNSRecord
 
 	unmanagedGatewayAPICRDNames string
-	// haveIstiosResource means that the "istios.sailproject.io" CRD exists.
-	haveIstiosResource bool
 	// haveGatewaysResource means that the
 	// "gateways.gateway.networking.k8s.io" CRD exists.
 	haveGatewaysResource bool
@@ -608,7 +563,6 @@ func (r *reconciler) getOperatorState(ctx context.Context, ingressNamespace, can
 		crd                                  apiextensionsv1.CustomResourceDefinition
 		gatewaysResourceNamespacedName       = types.NamespacedName{Name: gatewaysResourceName}
 		gatewayclassesResourceNamespacedName = types.NamespacedName{Name: gatewayclassesResourceName}
-		istiosResourceNamespacedName         = types.NamespacedName{Name: istiosResourceName}
 	)
 
 	if err := r.cache.Get(ctx, gatewaysResourceNamespacedName, &crd); err != nil {
@@ -625,17 +579,12 @@ func (r *reconciler) getOperatorState(ctx context.Context, ingressNamespace, can
 	} else {
 		state.haveGatewayclassesResource = true
 	}
-	if err := r.cache.Get(ctx, istiosResourceNamespacedName, &crd); err != nil {
-		if !errors.IsNotFound(err) {
-			return state, fmt.Errorf("failed to get CRD %q: %v", istiosResourceName, err)
-		}
-	} else {
-		state.haveIstiosResource = true
-	}
 
 	// List subscriptions when the OLM capability is available, so that
 	// operator-owned OSSM subscriptions left behind by the earlier OLM-based
 	// installation are reported.
+	// The list spans all namespaces even though the watch in New only covers
+	// openshift-operators, where that installation created its subscription.
 	if olmCapabilityEnabled {
 		subscriptionList := operatorsv1alpha1.SubscriptionList{}
 		// r.client is being used here so we can scan all namespaces without relying/requiring them to be on the cache

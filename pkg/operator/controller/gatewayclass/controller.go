@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
@@ -53,32 +52,6 @@ const (
 	// (alpha version) InferencePool CRD.
 	inferencepoolExperimentalCrdName = "inferencepools.inference.networking.x-k8s.io"
 
-	// subscriptionCatalogOverrideAnnotationKey is the key for an
-	// unsupported annotation on the gatewayclass using which a custom
-	// catalog source can be specified for the OSSM subscription.  This
-	// annotation is only intended for use by OpenShift developers.  Note
-	// that this annotation is intended to be used only when initially
-	// creating the gatewayclass and subscription; changing the catalog
-	// source on an existing subscription will likely have no effect or
-	// cause errors.
-	subscriptionCatalogOverrideAnnotationKey = "unsupported.do-not-use.openshift.io/ossm-catalog"
-	// subscriptionChannelOverrideAnnotationKey is the key for an
-	// unsupported annotation on the gatewayclass using which a custom
-	// channel can be specified for the OSSM subscription.  This annotation
-	// is only intended for use by OpenShift developers.  Note that this
-	// annotation is intended to be used only when initially creating the
-	// gatewayclass and subscription; changing the channel on an existing
-	// subscription will likely have no effect or cause errors.
-	subscriptionChannelOverrideAnnotationKey = "unsupported.do-not-use.openshift.io/ossm-channel"
-	// subscriptionVersionOverrideAnnotationKey is the key for an
-	// unsupported annotation on the gatewayclass using which a custom
-	// version of OSSM can be specified.  This annotation is only intended
-	// for use by OpenShift developers.  Note that this annotation is
-	// intended to be used only when initially creating the gatewayclass and
-	// subscription; OLM will not allow downgrades, and upgrades are
-	// generally restricted to the next version after the currently
-	// installed version.
-	subscriptionVersionOverrideAnnotationKey = "unsupported.do-not-use.openshift.io/ossm-version"
 	// istioVersionOverrideAnnotationKey is the key for an unsupported
 	// annotation on the gatewayclass using which a custom version of Istio
 	// can be specified.  This annotation is only intended for use by
@@ -277,11 +250,9 @@ type Config struct {
 	OperatorNamespace string
 	// OperandNamespace is the namespace in which Istio should be deployed.
 	OperandNamespace string
-	// GatewayAPIOperatorCatalog is the catalog source to use to install the Gateway API implementation.
-	GatewayAPIOperatorCatalog string
-	// GatewayAPIOperatorChannel is the release channel of the Gateway API implementation to install.
-	GatewayAPIOperatorChannel string
-	// GatewayAPIOperatorVersion is the name and release of the Gateway API implementation to install.
+	// GatewayAPIOperatorVersion is the name and release of the OSSM operator
+	// version whose InstallPlans may own Istio CRDs; events for those
+	// InstallPlans trigger a re-evaluation of CRD ownership.
 	GatewayAPIOperatorVersion string
 	// OperatorLifecycleManagerEnabled indicates whether the OperatorLifecycleManager capability is enabled.
 	OperatorLifecycleManagerEnabled bool
@@ -450,14 +421,6 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 			return reconcile.Result{}, err
 		}
 		return reconcile.Result{}, nil // Finalizer add successful: watch will trigger another reconciliation
-	}
-
-	// Ensure migration from OLM to Sail Library.
-	if migrationComplete, err := r.ensureOSSMtoSailLibraryMigration(ctx); err != nil {
-		return reconcile.Result{}, fmt.Errorf("error validating sail library migration: %w", err)
-	} else if !migrationComplete {
-		// Migration isn't complete - give OSSM time to clean up.
-		return reconcile.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	var errs []error

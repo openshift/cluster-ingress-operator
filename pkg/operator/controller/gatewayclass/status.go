@@ -115,19 +115,12 @@ func setControllerUninstalledCondition(conditions *[]metav1.Condition, generatio
 	})
 }
 
-// removeSailInstallConditions removes the complete allowlist of conditions
-// written by CIO's Sail Library path. GatewayClass Accepted, SupportedVersion,
-// and any other condition are intentionally not listed here: they are owned by
-// other controllers and must survive CIO management-mode transitions.
-func removeSailInstallConditions(conditions *[]metav1.Condition) {
-	meta.RemoveStatusCondition(conditions, ControllerInstalledConditionType)
-	meta.RemoveStatusCondition(conditions, CRDsReadyConditionType)
-}
-
 // resetSailInstallConditionsForUnmanaged resets the CIO-owned condition that
 // communicates the intentional istiod teardown and removes the stale CRD
-// installation condition. It only touches the allowlist in
-// removeSailInstallConditions.
+// installation condition. It only touches the conditions that the operator
+// itself writes (ControllerInstalled and CRDsReady); GatewayClass Accepted,
+// SupportedVersion and any other condition are owned by other controllers
+// and must survive management-mode transitions.
 func resetSailInstallConditionsForUnmanaged(conditions *[]metav1.Condition, generation int64) bool {
 	changed := setControllerUninstalledCondition(conditions, generation)
 	if meta.FindStatusCondition(*conditions, CRDsReadyConditionType) != nil {
