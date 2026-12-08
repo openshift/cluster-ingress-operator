@@ -23,12 +23,6 @@ import (
 const (
 	// RequiredSCCRestrictedV2 is name of the "restricted-v2" SCC.
 	RequiredSCCRestrictedV2 = "restricted-v2"
-	// WorkloadPartitioningManagementAnnotationKey is the annotation key for
-	// workload partitioning.
-	WorkloadPartitioningManagementAnnotationKey = "target.workload.openshift.io/management"
-	// WorkloadPartitioningManagementPreferredScheduling is the annotation
-	// value for preferred scheduling of workload.
-	WorkloadPartitioningManagementPreferredScheduling = `{"effect": "PreferredDuringScheduling"}`
 )
 
 // ensureServiceMeshOperatorSubscription attempts to ensure that a subscription
