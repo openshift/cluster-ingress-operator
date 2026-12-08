@@ -357,7 +357,7 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		Context:                         ctx,
 	}
 
-	gatewayClassController, sailUninstaller, err := gatewayclasscontroller.NewUnmanaged(mgr, gatewayclassControllerConfig, modeAccessor)
+	gatewayClassController, istioUninstaller, err := gatewayclasscontroller.NewUnmanaged(mgr, gatewayclassControllerConfig, modeAccessor)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gatewayclass controller: %w", err)
 	}
@@ -391,8 +391,8 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 
 	// Set up the gatewayapi controller.
 	if _, err := gatewayapicontroller.New(mgr, gatewayapicontroller.Config{
-		ModeAccessor:    modeAccessor,
-		SailUninstaller: sailUninstaller,
+		ModeAccessor:     modeAccessor,
+		IstioUninstaller: istioUninstaller,
 		DependentControllers: []controller.Controller{
 			gatewayClassController,
 			gatewayServiceDNSController,

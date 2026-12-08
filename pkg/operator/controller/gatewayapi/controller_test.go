@@ -1748,7 +1748,7 @@ func TestReconcile_SnapshotFailure_ClearsStaleState(t *testing.T) {
 // TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps verifies that
 // after a successful transition to Unmanaged, subsequent steady-state
 // reconciles do NOT call reconcileAdmissionPolicyTransition (and
-// therefore do NOT call UninstallSail or deleteAdmissionPolicy).
+// therefore do NOT call UninstallIstio or deleteAdmissionPolicy).
 func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	scheme := runtime.NewScheme()
 	configv1.Install(scheme)
@@ -1784,9 +1784,9 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(true)
 
 	var allowDependentsAtUninstallTime bool
-	uninstaller := &fakeSailUninstaller{
+	uninstaller := &fakeIstioUninstaller{
 		onUninstall: func() {
-			// Capture AllowDependents() exactly when UninstallSail is
+			// Capture AllowDependents() exactly when UninstallIstio is
 			// invoked, to verify BlockDependents flipped the gate
 			// before this call, not after.
 			allowDependentsAtUninstallTime = modeAccessor.AllowDependents()
@@ -1807,20 +1807,20 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			ModeAccessor:    modeAccessor,
-			SailUninstaller: uninstaller,
+			ModeAccessor:     modeAccessor,
+			IstioUninstaller: uninstaller,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
 
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 
-	// First reconcile: transitions to Unmanaged. UninstallSail should be called.
+	// First reconcile: transitions to Unmanaged. UninstallIstio should be called.
 	_, err := r.Reconcile(context.Background(), req)
 	assert.NoError(t, err)
-	assert.True(t, uninstaller.called, "UninstallSail must be called on first Unmanaged reconcile")
+	assert.True(t, uninstaller.called, "UninstallIstio must be called on first Unmanaged reconcile")
 	assert.False(t, allowDependentsAtUninstallTime,
-		"BlockDependents must flip AllowDependents to false before UninstallSail is called, "+
+		"BlockDependents must flip AllowDependents to false before UninstallIstio is called, "+
 			"closing the race window against a concurrently in-flight gatewayclass reconcile")
 	assert.Equal(t, operatorv1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
 
@@ -1830,12 +1830,12 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	cl.Deleted = []client.Object{}
 
 	// Second reconcile: same Unmanaged mode (steady state).
-	// UninstallSail must NOT be called again.
+	// UninstallIstio must NOT be called again.
 	_, err = r.Reconcile(context.Background(), req)
 	ts := modeAccessor.GetTransitionState()
 	assert.NoError(t, err)
 	assert.False(t, uninstaller.called,
-		"UninstallSail must NOT be called on steady-state Unmanaged reconcile")
+		"UninstallIstio must NOT be called on steady-state Unmanaged reconcile")
 	assert.Empty(t, cl.Deleted,
 		"no VAP/VAPBinding deletions should occur on steady-state Unmanaged reconcile")
 	assert.False(t, ts.InProgress,
@@ -1878,14 +1878,14 @@ func TestReconcile_RestartInSteadyStateUnmanaged_SkipsTransitionOps(t *testing.T
 
 	informer := informertest.FakeInformers{Scheme: scheme}
 	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
-	uninstaller := &fakeSailUninstaller{}
+	uninstaller := &fakeIstioUninstaller{}
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(true) // Fresh accessor simulates a CIO restart.
 	r := &reconciler{
 		client: fakeClient,
 		cache:  fakeCache,
 		config: Config{
-			ModeAccessor:    modeAccessor,
-			SailUninstaller: uninstaller,
+			ModeAccessor:     modeAccessor,
+			IstioUninstaller: uninstaller,
 		},
 		fieldIndexer: FakeIndexer{},
 	}

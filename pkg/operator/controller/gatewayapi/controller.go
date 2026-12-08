@@ -177,9 +177,9 @@ func registerIngressWatch(c controller.Controller, operatorCache cache.Cache, co
 	return nil
 }
 
-// SailUninstaller is a type alias for the shared SailUninstaller interface
+// IstioUninstaller is a type alias for the shared IstioUninstaller interface
 // defined in the operatorcontroller package.
-type SailUninstaller = operatorcontroller.SailUninstaller
+type IstioUninstaller = operatorcontroller.IstioUninstaller
 
 // Config holds all the configuration that must be provided when creating the
 // controller.
@@ -189,10 +189,10 @@ type Config struct {
 	// when the management mode gate is disabled.
 	ModeAccessor *operatorcontroller.GatewayAPIModeAccessor
 
-	// SailUninstaller is called to uninstall the CIO-managed Istio
+	// IstioUninstaller is called to uninstall the CIO-managed Istio
 	// instance when transitioning to Unmanaged mode. May be nil, in
 	// which case no uninstall is performed.
-	SailUninstaller SailUninstaller
+	IstioUninstaller IstioUninstaller
 
 	// DependentControllers is a list of controllers that watch Gateway API
 	// resources.  The gatewayapi controller starts these controllers once

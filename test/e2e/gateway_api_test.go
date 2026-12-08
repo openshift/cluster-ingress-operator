@@ -126,7 +126,7 @@ func TestGatewayAPI(t *testing.T) {
 	t.Run("testGatewayAPIResources", testGatewayAPIResources)
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
-	t.Run("testGatewayAPIIstioInstallationSailLibrary", testGatewayAPIIstioInstallationSailLibrary)
+	t.Run("testGatewayAPIIstioInstallation", testGatewayAPIIstioInstallation)
 	t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
 	t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
 	t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
@@ -154,7 +154,7 @@ func TestGatewayAPI(t *testing.T) {
 		t.Run("testGatewayAPIManagementModeUnmanaged", testGatewayAPIManagementModeUnmanaged)
 		t.Run("testGatewayAPIManagementModeTakeover", testGatewayAPIManagementModeTakeover)
 	}
-	t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
+	t.Run("testGatewayAPIIstioUninstall", testGatewayAPIIstioUninstall)
 
 }
 
@@ -182,7 +182,7 @@ func testGatewayAPIResources(t *testing.T) {
 	}
 }
 
-// testGatewayAPIIstioInstallationSailLibrary verifies that when using the Sail
+// testGatewayAPIIstioInstallation verifies that when using the Sail
 // Library installation path, the following operations are
 // completed automatically and successfully:
 //
@@ -193,7 +193,7 @@ func testGatewayAPIResources(t *testing.T) {
 //   - The GatewayClass has the sail library finalizer.
 //
 //   - The GatewayClass has ControllerInstalled and CRDsReady status conditions.
-func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
+func testGatewayAPIIstioInstallation(t *testing.T) {
 	t.Log("Checking for the Istiod pods...")
 	if err := assertIstiodControlPlane(t); err != nil {
 		t.Fatalf("failed to find expected Istiod control plane: %v", err)
@@ -216,9 +216,9 @@ func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
 	}
 }
 
-// testGatewayAPIIstioUninstallSailLibrary verifies that when the GatewayClass
+// testGatewayAPIIstioUninstall verifies that when the GatewayClass
 // is deleted, Istio is fully uninstalled via the Sail Library.
-func testGatewayAPIIstioUninstallSailLibrary(t *testing.T) {
+func testGatewayAPIIstioUninstall(t *testing.T) {
 	t.Log("Deleting the GatewayClass openshift-default...")
 	gwc := &gatewayapiv1.GatewayClass{}
 	gwc.Name = "openshift-default"
