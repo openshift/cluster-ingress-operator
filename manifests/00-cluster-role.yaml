@@ -265,6 +265,7 @@ rules:
   - gateway.networking.k8s.io
   resources:
   - gateways/status
+  - udproutes/status
   verbs:
   - patch
   - update
