@@ -156,7 +156,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	for _, cap := range cv.Status.Capabilities.EnabledCapabilities {
 		enabledCapabilities.Insert(cap)
 	}
-	marketplaceEnabled := enabledCapabilities.Has(configv1.ClusterVersionCapabilityMarketplace)
 	olmEnabled := enabledCapabilities.Has(configv1.ClusterVersionCapabilityOperatorLifecycleManager)
 
 	// Configure the metrics server options.
@@ -264,7 +263,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		DefaultHAProxyVersion:           config.DefaultHAProxyVersion,
 		CanaryImage:                     config.CanaryImage,
 		OperatorReleaseVersion:          config.OperatorReleaseVersion,
-		MarketplaceEnabled:              marketplaceEnabled,
 		OperatorLifecycleManagerEnabled: olmEnabled,
 		ModeAccessor:                    modeAccessor,
 	}); err != nil {
@@ -353,8 +351,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	gatewayclassControllerConfig := gatewayclasscontroller.Config{
 		OperatorNamespace:               config.Namespace,
 		OperandNamespace:                operatorcontroller.DefaultOperandNamespace,
-		GatewayAPIOperatorCatalog:       config.GatewayAPIOperatorCatalog,
-		GatewayAPIOperatorChannel:       config.GatewayAPIOperatorChannel,
 		GatewayAPIOperatorVersion:       config.GatewayAPIOperatorVersion,
 		OperatorLifecycleManagerEnabled: olmEnabled,
 		IstioVersion:                    config.IstioVersion,

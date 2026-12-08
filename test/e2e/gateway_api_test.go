@@ -44,12 +44,6 @@ import (
 )
 
 const (
-	// The expected OSSM subscription name.
-	expectedSubscriptionName = "servicemeshoperator3"
-	// The expected OSSM catalog source name.
-	expectedCatalogSourceName = "redhat-operators"
-	// The expected catalog source namespace.
-	expectedCatalogSourceNamespace = "openshift-marketplace"
 	// The test gateway name used in multiple places.
 	testGatewayName = "test-gateway"
 	// gwapiCRDVAPName is the name of the ingress operator's Validating Admission Policy (VAP).
@@ -188,62 +182,8 @@ func testGatewayAPIResources(t *testing.T) {
 	}
 }
 
-// testGatewayAPIIstioInstallationOLM verifies that once the gatewayclass is
-// created, the following operations are completed automatically and
-// successfully:
-//
-//   - The required Subscription and CatalogSource are created.
-//
-//   - The OSSM operator is installed successfully, and it reports status
-//     Running and Ready.
-//
-//   - Istiod is installed successfully and has status Running and Ready.
-//
-//   - The Istio CR is created successfully.
-//
-//   - If the Istio and Subscription CRs are deleted, they are recreated
-//     automatically.
-func testGatewayAPIIstioInstallationOLM(t *testing.T) {
-	t.Log("Checking for the Subscription...")
-	if err := assertSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to find expected Subscription %s: %v", expectedSubscriptionName, err)
-	}
-	t.Log("Checking for the CatalogSource...")
-	if err := assertCatalogSource(t, expectedCatalogSourceNamespace, expectedCatalogSourceName); err != nil {
-		t.Fatalf("failed to find expected CatalogSource %s: %v", expectedCatalogSourceName, err)
-	}
-	t.Log("Checking for the OSSM operator deployment and pods...")
-	if err := assertOSSMOperator(t); err != nil {
-		t.Fatalf("failed to find expected Istio operator: %v", err)
-	}
-	t.Log("Checking for the Istiod pods...")
-	if err := assertIstiodControlPlane(t); err != nil {
-		t.Fatalf("failed to find expected Istiod control plane: %v", err)
-	}
-	t.Log("Checking for the Istio CR...")
-	if err := assertIstio(t); err != nil {
-		t.Fatalf("failed to find expected Istio: %v", err)
-	}
-	t.Log("Deleting the Istio CR...")
-	if err := deleteExistingIstio(t); err != nil {
-		t.Fatalf("failed to delete existing Istio: %v", err)
-	}
-	t.Log("Checking that the Istio CR gets recreated...")
-	if err := assertIstio(t); err != nil {
-		t.Fatalf("failed to find expected Istio: %v", err)
-	}
-	t.Log("Deleting the Subscription...")
-	if err := deleteExistingSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to delete existing Subscription %s: %v", expectedSubscriptionName, err)
-	}
-	t.Log("Checking that the Subscription gets recreated...")
-	if err := assertSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to find expected Subscription %s: %v", expectedSubscriptionName, err)
-	}
-}
-
 // testGatewayAPIIstioInstallationSailLibrary verifies that when using the Sail
-// Library installation path (without OLM), the following operations are
+// Library installation path, the following operations are
 // completed automatically and successfully:
 //
 //   - Istiod is installed successfully and has status Running and Ready.
@@ -253,10 +193,6 @@ func testGatewayAPIIstioInstallationOLM(t *testing.T) {
 //   - The GatewayClass has the sail library finalizer.
 //
 //   - The GatewayClass has ControllerInstalled and CRDsReady status conditions.
-//
-//   - No Subscription exists (unlike the OLM path).
-//
-//   - No Istio CR exists (unlike the OLM path).
 func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
 	t.Log("Checking for the Istiod pods...")
 	if err := assertIstiodControlPlane(t); err != nil {
@@ -273,14 +209,6 @@ func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
 	t.Log("Checking that GatewayClass has required status conditions...")
 	if err := assertGatewayClassConditions(t, "openshift-default"); err != nil {
 		t.Fatalf("GatewayClass does not have expected conditions: %v", err)
-	}
-	t.Log("Verifying that no OLM Subscription exists...")
-	if err := assertNoSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("unexpected OLM Subscription found: %v", err)
-	}
-	t.Log("Verifying that no Istio CR exists...")
-	if err := assertNoIstio(t); err != nil {
-		t.Fatalf("unexpected Istio CR found: %v", err)
 	}
 	t.Log("Checking managed GatewayClass profiles and ConfigMap defaults...")
 	if err := assertManagedGatewayClassProfiles(t); err != nil {
