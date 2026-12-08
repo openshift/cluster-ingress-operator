@@ -237,7 +237,7 @@ func gatewayAPIPilotEnv(enableInferenceExtension bool) map[string]string {
 // ensureIstio installs or updates Istio using the Sail Library.
 // It returns an error if the installation fails.
 func (r *reconciler) ensureIstio(ctx context.Context, istioVersion string, gatewayclasses []gatewayapiv1.GatewayClass, infraConfig *configv1.Infrastructure) error {
-	sailInstaller := r.sailInstaller
+	istioInstaller := r.istioInstaller
 
 	enableInferenceExtension, err := r.inferencepoolCrdExists(ctx)
 	if err != nil {
@@ -269,25 +269,25 @@ func (r *reconciler) ensureIstio(ctx context.Context, istioVersion string, gatew
 	opts.OverwriteOLMManagedCRD = r.overwriteOLMManagedCRDFunc
 
 	// Re-check AllowDependents immediately before installing, while
-	// holding sailLifecycleMu (shared with UninstallSail). Building opts
+	// holding istioLifecycleMu (shared with UninstallIstio). Building opts
 	// above involves several API calls, during which management mode may
 	// have transitioned to Unmanaged; the earlier AllowDependents check
 	// in Reconcile is too far removed from this call to be
-	// race-free on its own. Holding the same lock as UninstallSail makes
+	// race-free on its own. Holding the same lock as UninstallIstio makes
 	// this check-then-act sequence indivisible with respect to a
 	// concurrent uninstall, so a stale Apply can never land after an
 	// Uninstall has completed.
-	r.sailLifecycleMu.Lock()
-	defer r.sailLifecycleMu.Unlock()
+	r.istioLifecycleMu.Lock()
+	defer r.istioLifecycleMu.Unlock()
 	if !r.modeAccessor.AllowDependents() {
 		log.Info("management mode no longer allows dependents, skipping Istio install")
 		return nil
 	}
 
 	// Apply triggers asynchronous installation/update. Helm charts are only applied
-	// if options or values have changed. Status is checked later via r.sailInstaller.Status()
+	// if options or values have changed. Status is checked later via r.istioInstaller.Status()
 	// and mapped to GatewayClass conditions.
-	if err := sailInstaller.Apply(opts); err != nil {
+	if err := istioInstaller.Apply(opts); err != nil {
 		return fmt.Errorf("failed to apply Istio installation options: %w", err)
 	}
 

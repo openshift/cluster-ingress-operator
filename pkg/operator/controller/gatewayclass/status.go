@@ -115,13 +115,13 @@ func setControllerUninstalledCondition(conditions *[]metav1.Condition, generatio
 	})
 }
 
-// resetSailInstallConditionsForUnmanaged resets the CIO-owned condition that
+// resetInstallConditionsForUnmanaged resets the CIO-owned condition that
 // communicates the intentional istiod teardown and removes the stale CRD
 // installation condition. It only touches the conditions that the operator
 // itself writes (ControllerInstalled and CRDsReady); GatewayClass Accepted,
 // SupportedVersion and any other condition are owned by other controllers
 // and must survive management-mode transitions.
-func resetSailInstallConditionsForUnmanaged(conditions *[]metav1.Condition, generation int64) bool {
+func resetInstallConditionsForUnmanaged(conditions *[]metav1.Condition, generation int64) bool {
 	changed := setControllerUninstalledCondition(conditions, generation)
 	if meta.FindStatusCondition(*conditions, CRDsReadyConditionType) != nil {
 		meta.RemoveStatusCondition(conditions, CRDsReadyConditionType)

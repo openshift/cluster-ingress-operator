@@ -37,9 +37,9 @@ func managedProfileTestClass(name string, controller gatewayapiv1.GatewayControl
 	}
 }
 
-// withSailFinalizer adds the legacy Sail GatewayClass finalizer.
-func withSailFinalizer(gatewayClass *gatewayapiv1.GatewayClass) *gatewayapiv1.GatewayClass {
-	gatewayClass.Finalizers = append(gatewayClass.Finalizers, sailLibraryFinalizer)
+// withFinalizer adds the legacy Sail GatewayClass finalizer.
+func withFinalizer(gatewayClass *gatewayapiv1.GatewayClass) *gatewayapiv1.GatewayClass {
+	gatewayClass.Finalizers = append(gatewayClass.Finalizers, gatewayClassFinalizer)
 	return gatewayClass
 }
 
@@ -71,7 +71,7 @@ func managedProfileTestReconciler(t *testing.T, objects ...client.Object) *recon
 	mode.SetCRDsEstablished(true)
 
 	// The cache reads through the same fake client so seeded objects are visible.
-	return &reconciler{client: client, cache: &testutil.FakeCache{Informers: informers, Reader: client}, recorder: record.NewFakeRecorder(10), modeAccessor: mode, config: Config{OperandNamespace: operatorcontroller.DefaultOperandNamespace}, sailInstaller: &fakeSailInstaller{}}
+	return &reconciler{client: client, cache: &testutil.FakeCache{Informers: informers, Reader: client}, recorder: record.NewFakeRecorder(10), modeAccessor: mode, config: Config{OperandNamespace: operatorcontroller.DefaultOperandNamespace}, istioInstaller: &fakeIstioInstaller{}}
 }
 
 // blockManagedProfileDependents puts a gate-enabled accessor into Unmanaged mode.
@@ -209,7 +209,7 @@ func Test_ensureManagedProfile(t *testing.T) {
 		// legacy Sail lifecycle finalizer.
 		{
 			name:         "deletes an unwanted openshift-clusterip with the legacy Sail finalizer",
-			gatewayClass: withSailFinalizer(managedProfileTestClass(name, operatorcontroller.OpenShiftGatewayClassControllerName)),
+			gatewayClass: withFinalizer(managedProfileTestClass(name, operatorcontroller.OpenShiftGatewayClassControllerName)),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,7 +298,7 @@ func Test_updateManagedProfile(t *testing.T) {
 		{
 			name: "removes the legacy Sail finalizer",
 			mutate: func(gatewayClass *gatewayapiv1.GatewayClass) {
-				gatewayClass.Finalizers = []string{sailLibraryFinalizer, "example.com/finalizer"}
+				gatewayClass.Finalizers = []string{gatewayClassFinalizer, "example.com/finalizer"}
 			},
 			expectedUpdates: 1,
 			verify: func(t *testing.T, current *gatewayapiv1.GatewayClass) {
@@ -595,7 +595,7 @@ func Test_managedProfileChanged(t *testing.T) {
 		{
 			description: "if the legacy Sail finalizer is present",
 			mutate: func(gatewayClass *gatewayapiv1.GatewayClass) {
-				gatewayClass.Finalizers = append(gatewayClass.Finalizers, sailLibraryFinalizer)
+				gatewayClass.Finalizers = append(gatewayClass.Finalizers, gatewayClassFinalizer)
 			},
 			expect: true,
 		},

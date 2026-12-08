@@ -118,7 +118,7 @@ func Test_Reconcile(t *testing.T) {
 		return b
 	}
 	// Sail inputs include desired profile defaults before the profile itself exists.
-	sailGatewayclassesConfig := func(config string, gatewayclasses ...string) json.RawMessage {
+	gatewayclassesConfigWithProfiles := func(config string, gatewayclasses ...string) json.RawMessage {
 		var payload map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(gatewayclassesConfig(config, gatewayclasses...), &payload))
 		for _, name := range []string{operatorcontroller.OpenShiftClusterIPGatewayClassName} {
@@ -188,7 +188,7 @@ func Test_Reconcile(t *testing.T) {
 		}
 	}
 
-	expectedSailLibraryOptions := func(version string, gieEnabled bool, proxyConfig map[string]string, gatewayclassesConfig json.RawMessage, openshiftTLS *config.OpenShiftTLS) *install.Options {
+	expectedInstallerOptions := func(version string, gieEnabled bool, proxyConfig map[string]string, gatewayclassesConfig json.RawMessage, openshiftTLS *config.OpenShiftTLS) *install.Options {
 		// Start with sail-operator's Gateway API defaults aka trust upstream defaults
 		values := install.GatewayAPIDefaults("openshift-ingress")
 
@@ -309,36 +309,36 @@ func Test_Reconcile(t *testing.T) {
 	}
 
 	tests := []struct {
-		name                             string
-		request                          reconcile.Request
-		expectedResult                   reconcile.Result
-		fakeSailInstaller                SailLibraryInstaller
-		existingObjects                  []client.Object
-		expectCreate                     []client.Object
-		expectUpdate                     []client.Object
-		expectPatched                    []client.Object
-		expectDelete                     []client.Object
-		expectedStatusPatched            []client.Object
-		expectError                      string
-		expectedSailLibraryOptions       *install.Options
-		expectSailLibraryUninstallCalled bool
-		expectedLogMessage               string
+		name                     string
+		request                  reconcile.Request
+		expectedResult           reconcile.Result
+		fakeIstioInstaller       IstioInstaller
+		existingObjects          []client.Object
+		expectCreate             []client.Object
+		expectUpdate             []client.Object
+		expectPatched            []client.Object
+		expectDelete             []client.Object
+		expectedStatusPatched    []client.Object
+		expectError              string
+		expectedInstallerOptions *install.Options
+		expectUninstallCalled    bool
+		expectedLogMessage       string
 	}{
 		{
-			name:                       "Sail Library: Missing cluster infrastructure config and nonexistent gatewayclass",
-			fakeSailInstaller:          &fakeSailInstaller{},
-			request:                    req("openshift-default"),
-			existingObjects:            []client.Object{},
-			expectCreate:               []client.Object{},
-			expectUpdate:               []client.Object{},
-			expectDelete:               []client.Object{},
-			expectError:                `infrastructures.config.openshift.io "cluster" not found`,
-			expectedSailLibraryOptions: &install.Options{},
+			name:                     "Missing cluster infrastructure config and nonexistent gatewayclass",
+			fakeIstioInstaller:       &fakeIstioInstaller{},
+			request:                  req("openshift-default"),
+			existingObjects:          []client.Object{},
+			expectCreate:             []client.Object{},
+			expectUpdate:             []client.Object{},
+			expectDelete:             []client.Object{},
+			expectError:              `infrastructures.config.openshift.io "cluster" not found`,
+			expectedInstallerOptions: &install.Options{},
 		},
 		{
-			name:              "Sail Library: nonexistent GatewayClass",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "nonexistent GatewayClass",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 			},
@@ -346,25 +346,25 @@ func Test_Reconcile(t *testing.T) {
 			expectUpdate: []client.Object{},
 			expectDelete: []client.Object{},
 			//expectError:     `"openshift-default" not found`, // We should not expect an error when a class is not found
-			expectedSailLibraryOptions: &install.Options{},
+			expectedInstallerOptions: &install.Options{},
 		},
 		{
-			name:              "Sail Library: Missing cluster infrastructure config",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "Missing cluster infrastructure config",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				gatewayClass("openshift-default", false, nil, nil, false),
 			},
-			expectCreate:               []client.Object{},
-			expectUpdate:               []client.Object{},
-			expectDelete:               []client.Object{},
-			expectError:                `infrastructures.config.openshift.io "cluster" not found`,
-			expectedSailLibraryOptions: &install.Options{},
+			expectCreate:             []client.Object{},
+			expectUpdate:             []client.Object{},
+			expectDelete:             []client.Object{},
+			expectError:              `infrastructures.config.openshift.io "cluster" not found`,
+			expectedInstallerOptions: &install.Options{},
 		},
 		{
-			name:              "Sail Library: adds finalizer to GatewayClass",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "adds finalizer to GatewayClass",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", false, nil, nil, false),
@@ -372,13 +372,13 @@ func Test_Reconcile(t *testing.T) {
 			expectPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, nil, false),
 			},
-			expectDelete:               []client.Object{},
-			expectedSailLibraryOptions: &install.Options{},
+			expectDelete:             []client.Object{},
+			expectedInstallerOptions: &install.Options{},
 		},
 		{
-			name:              "Sail Library: leftover sailoperator.io CRDs do not block installation",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "leftover sailoperator.io CRDs do not block installation",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -391,12 +391,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: leftover Istio CR does not block installation and is not deleted",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "leftover Istio CR does not block installation and is not deleted",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -410,12 +410,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: installs Istio (single replica)",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio (single replica)",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.SingleReplicaTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -426,12 +426,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(1), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(1), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: installs Istio (highly available)",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio (highly available)",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -442,12 +442,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: installs Istio with system proxy configuration",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio with system proxy configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -459,12 +459,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, expectedProxyConfiguration, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, expectedProxyConfiguration, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: installs Istio for multiple gatewayclasses in single-topology mode with system proxy configuration",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio for multiple gatewayclasses in single-topology mode with system proxy configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.SingleReplicaTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -486,12 +486,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, expectedProxyConfiguration, sailGatewayclassesConfig(gatewayclassConfig(1), "openshift-default", "openshift-internal", "openshift-custom"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, expectedProxyConfiguration, gatewayclassesConfigWithProfiles(gatewayclassConfig(1), "openshift-default", "openshift-internal", "openshift-custom"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: experimental InferencePool CRD",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "experimental InferencePool CRD",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -507,12 +507,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", true, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", true, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: stable InferencePool CRD",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "stable InferencePool CRD",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -528,12 +528,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", true, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", true, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: Istio version override",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "Istio version override",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, map[string]string{
@@ -548,12 +548,12 @@ func Test_Reconcile(t *testing.T) {
 					"unsupported.do-not-use.openshift.io/istio-version": "v1.24-latest",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24-latest", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24-latest", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: full removal of last GatewayClass",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "full removal of last GatewayClass",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, true),
@@ -561,13 +561,13 @@ func Test_Reconcile(t *testing.T) {
 			expectPatched: []client.Object{
 				gatewayClass("openshift-default", false, nil, nil, true),
 			},
-			expectedSailLibraryOptions:       &install.Options{},
-			expectSailLibraryUninstallCalled: true,
+			expectedInstallerOptions: &install.Options{},
+			expectUninstallCalled:    true,
 		},
 		{
-			name:              "waits for the managed profile before uninstalling",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "waits for the managed profile before uninstalling",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, true),
@@ -593,23 +593,23 @@ func Test_Reconcile(t *testing.T) {
 					},
 				},
 			},
-			expectedResult:                   reconcile.Result{RequeueAfter: 5 * time.Second},
-			expectedSailLibraryOptions:       &install.Options{},
-			expectSailLibraryUninstallCalled: false,
+			expectedResult:           reconcile.Result{RequeueAfter: 5 * time.Second},
+			expectedInstallerOptions: &install.Options{},
+			expectUninstallCalled:    false,
 		},
 		{
-			name:              "Sail Library: managed profile waits for its defaults ConfigMap",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req(operatorcontroller.OpenShiftClusterIPGatewayClassName),
+			name:               "managed profile waits for its defaults ConfigMap",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req(operatorcontroller.OpenShiftClusterIPGatewayClassName),
 			existingObjects: []client.Object{
 				gatewayClass("openshift-default", true, nil, nil, false),
 			},
 			expectedResult: reconcile.Result{RequeueAfter: 5 * time.Second},
 		},
 		{
-			name:              "Sail Library: removes finalizer when other GatewayClasses exist",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "removes finalizer when other GatewayClasses exist",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, true),
@@ -618,12 +618,12 @@ func Test_Reconcile(t *testing.T) {
 			expectPatched: []client.Object{
 				gatewayClass("openshift-default", false, nil, nil, true),
 			},
-			expectedSailLibraryOptions:       &install.Options{},
-			expectSailLibraryUninstallCalled: false,
+			expectedInstallerOptions: &install.Options{},
+			expectUninstallCalled:    false,
 		},
 		{
-			name: "Sail Library: error on Uninstall failure",
-			fakeSailInstaller: &fakeSailInstaller{
+			name: "error on Uninstall failure",
+			fakeIstioInstaller: &fakeIstioInstaller{
 				uninstallError: fmt.Errorf("failed to cleanup resources"),
 			},
 			request: req("openshift-default"),
@@ -631,14 +631,14 @@ func Test_Reconcile(t *testing.T) {
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, true),
 			},
-			expectError:                      "failed to uninstall Istio: failed to cleanup resources",
-			expectedSailLibraryOptions:       &install.Options{},
-			expectSailLibraryUninstallCalled: true,
+			expectError:              "failed to uninstall Istio: failed to cleanup resources",
+			expectedInstallerOptions: &install.Options{},
+			expectUninstallCalled:    true,
 		},
 		{
-			name:              "Sail Library: installs Istio with null TLSProfile and no TLS adherence",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio with null TLSProfile and no TLS adherence",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -650,12 +650,12 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions("v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
+			expectedInstallerOptions: expectedInstallerOptions("v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"), &config.OpenShiftTLS{}),
 		},
 		{
-			name:              "Sail Library: installs Istio with intermediate TLSProfile and strict adherence",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio with intermediate TLSProfile and strict adherence",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -669,14 +669,14 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileIntermediateType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:              "Sail Library: installs Istio with Modern TLSProfile and strict adherence",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "installs Istio with Modern TLSProfile and strict adherence",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, nil, nil, false),
@@ -690,14 +690,14 @@ func Test_Reconcile(t *testing.T) {
 			expectedStatusPatched: []client.Object{
 				gatewayClass("openshift-default", true, nil, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:              "Sail Library/WAF: Set WAF collector when internal annotation is present",
-			fakeSailInstaller: &fakeSailInstaller{},
-			request:           req("openshift-default"),
+			name:               "WAF: Set WAF collector when internal annotation is present",
+			fakeIstioInstaller: &fakeIstioInstaller{},
+			request:            req("openshift-default"),
 			existingObjects: []client.Object{
 				infraConfig(configv1.HighlyAvailableTopologyMode),
 				gatewayClass("openshift-default", true, map[string]string{
@@ -715,17 +715,17 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": "some.collector.tld:4317",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: mutateForWaf(expectedSailLibraryOptions(
+			expectedInstallerOptions: mutateForWaf(expectedInstallerOptions(
 				"v1.24.4",
 				false,
 				nil,
-				sailGatewayclassesConfig(gatewayclassConfig(2), "openshift-default"),
+				gatewayclassesConfigWithProfiles(gatewayclassConfig(2), "openshift-default"),
 				expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 				"some.collector.tld", 4317),
 		},
 		{
-			name:               "Sail Library/WAF: Set WAF collector without a port does not mutate the configuration",
-			fakeSailInstaller:  &fakeSailInstaller{},
+			name:               "WAF: Set WAF collector without a port does not mutate the configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
 			request:            req("openshift-default"),
 			expectedLogMessage: "invalid value for WAF collector host:port, skipping",
 			existingObjects: []client.Object{
@@ -745,13 +745,13 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": "some.collector.tld",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:               "Sail Library/WAF: Set WAF collector with a invalid port does not mutate the configuration",
-			fakeSailInstaller:  &fakeSailInstaller{},
+			name:               "WAF: Set WAF collector with a invalid port does not mutate the configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
 			request:            req("openshift-default"),
 			expectedLogMessage: "invalid value for WAF collector port, skipping",
 			existingObjects: []client.Object{
@@ -771,13 +771,13 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": "some.collector.tld:xxxxx",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:               "Sail Library/WAF: Set WAF collector with a port 0 does not mutate the configuration",
-			fakeSailInstaller:  &fakeSailInstaller{},
+			name:               "WAF: Set WAF collector with a port 0 does not mutate the configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
 			request:            req("openshift-default"),
 			expectedLogMessage: "invalid value for WAF collector port, skipping",
 			existingObjects: []client.Object{
@@ -797,13 +797,13 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": "some.collector.tld:0",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:               "Sail Library/WAF: Set WAF collector with a port bigger than 65535 does not mutate the configuration",
-			fakeSailInstaller:  &fakeSailInstaller{},
+			name:               "WAF: Set WAF collector with a port bigger than 65535 does not mutate the configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
 			request:            req("openshift-default"),
 			expectedLogMessage: "invalid value for WAF collector port, skipping",
 			existingObjects: []client.Object{
@@ -823,13 +823,13 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": "some.collector.tld:65536",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 		{
-			name:               "Sail Library/WAF: Set WAF collector with a port and no host does not mutate the configuration",
-			fakeSailInstaller:  &fakeSailInstaller{},
+			name:               "WAF: Set WAF collector with a port and no host does not mutate the configuration",
+			fakeIstioInstaller: &fakeIstioInstaller{},
 			request:            req("openshift-default"),
 			expectedLogMessage: "WAF collector value does not contain a host, skipping",
 			existingObjects: []client.Object{
@@ -849,8 +849,8 @@ func Test_Reconcile(t *testing.T) {
 					"internal.do-not-use.openshift.io/waf-otel-collector": ":65536",
 				}, installedConditions(), false),
 			},
-			expectedSailLibraryOptions: expectedSailLibraryOptions(
-				"v1.24.4", false, nil, sailGatewayclassesConfig(gatewayclassConfig(2),
+			expectedInstallerOptions: expectedInstallerOptions(
+				"v1.24.4", false, nil, gatewayclassesConfigWithProfiles(gatewayclassConfig(2),
 					"openshift-default"), expectedTLSConfig(t, configv1.TLSProfileModernType, configv1.TLSAdherencePolicyStrictAllComponents)),
 		},
 	}
@@ -918,8 +918,8 @@ func Test_Reconcile(t *testing.T) {
 				},
 				modeAccessor: testModeAccessor,
 			}
-			if tc.fakeSailInstaller != nil {
-				reconciler.sailInstaller = tc.fakeSailInstaller
+			if tc.fakeIstioInstaller != nil {
+				reconciler.istioInstaller = tc.fakeIstioInstaller
 			}
 			res, err := reconciler.Reconcile(context.Background(), tc.request)
 			if tc.expectError != "" {
@@ -963,12 +963,12 @@ func Test_Reconcile(t *testing.T) {
 			if diff := cmp.Diff(tc.expectedStatusPatched, cl.StatusWriter.Patched, cmpOpts...); diff != "" {
 				t.Fatalf("found diff between expected and actual patches: %s", diff)
 			}
-			if tc.fakeSailInstaller != nil {
-				fakeInstaller := tc.fakeSailInstaller.(*fakeSailInstaller)
+			if tc.fakeIstioInstaller != nil {
+				fakeInstaller := tc.fakeIstioInstaller.(*fakeIstioInstaller)
 
-				if tc.expectedSailLibraryOptions != nil {
+				if tc.expectedInstallerOptions != nil {
 					optsDiff := cmp.Diff(
-						tc.expectedSailLibraryOptions,
+						tc.expectedInstallerOptions,
 						&fakeInstaller.internalOpts,
 						cmpopts.IgnoreFields(install.Options{}, "OverwriteOLMManagedCRD"),
 						cmpopts.IgnoreFields(config.OpenShiftTLS{}, "TLSConfigFunc"),
@@ -978,8 +978,8 @@ func Test_Reconcile(t *testing.T) {
 					}
 				}
 
-				if tc.expectSailLibraryUninstallCalled != fakeInstaller.uninstallCalled {
-					t.Fatalf("expected uninstallCalled=%v, got %v", tc.expectSailLibraryUninstallCalled, fakeInstaller.uninstallCalled)
+				if tc.expectUninstallCalled != fakeInstaller.uninstallCalled {
+					t.Fatalf("expected uninstallCalled=%v, got %v", tc.expectUninstallCalled, fakeInstaller.uninstallCalled)
 				}
 			}
 
@@ -987,11 +987,11 @@ func Test_Reconcile(t *testing.T) {
 	}
 }
 
-// Test_enqueueRequestForSomeGatewayClass verifies the NoOLM event mapping:
+// Test_enqueueRequestsForGatewayClasses verifies the event mapping:
 // managed profile events reconcile only the profile, and every other event fans
 // out so Sail drops the defaults of a user-created GatewayClass that was deleted but
 // is not the last one.
-func Test_enqueueRequestForSomeGatewayClass(t *testing.T) {
+func Test_enqueueRequestsForGatewayClasses(t *testing.T) {
 	const (
 		userGatewayClassA = "user-a"
 		userGatewayClassB = "user-b"
@@ -1008,7 +1008,7 @@ func Test_enqueueRequestForSomeGatewayClass(t *testing.T) {
 		newUserGatewayClass(userGatewayClassB),
 		newUserGatewayClass(operatorcontroller.OpenShiftClusterIPGatewayClassName),
 	)
-	handler := r.enqueueRequestForSomeGatewayClass()
+	handler := r.enqueueRequestsForGatewayClasses()
 	ctx := t.Context()
 
 	requests := func(names ...string) []reconcile.Request {
