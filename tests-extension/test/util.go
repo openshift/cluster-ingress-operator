@@ -850,85 +850,204 @@ func PatchICAndWaitForNewRouterPod(ctx context.Context, dc dynamic.Interface, kc
 	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, oldPod, LongTimeout)
 }
 
-// GetCurrentRouterPod waits for a running router pod owned by the current
-// ReplicaSet of the IngressController's Deployment.
+// GetCurrentRouterPod waits for the router Deployment to settle, then returns
+// a ready pod from its current ReplicaSet. It retries across a rollout instead
+// of timing out when the Deployment changes while the pod is selected.
 func GetCurrentRouterPod(ctx context.Context, kc kubernetes.Interface, icName string, timeout time.Duration) (string, error) {
-	deployment, err := GetRouterDeployment(ctx, kc, icName)
-	if err != nil {
-		return "", err
-	}
-	return waitForNewRouterPodForCurrentReplicaSet(ctx, kc, icName, deployment, "", timeout)
+	_, pod, err := WaitForSettledRouterDeploymentAndPod(ctx, kc, icName, timeout)
+	return pod, err
 }
 
-// waitForNewRouterPodForCurrentReplicaSet waits for a running pod owned by the
-// current ReplicaSet of the Deployment snapshot that the caller accepted. The
-// old pod name is only a preference, not a rejection: when a rollback returns
-// to an earlier template, Kubernetes may retain the pod that already uses that
-// template instead of creating another pod with a different name.
-func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.Interface, icName string, deployment *appsv1.Deployment, oldPod string, timeout time.Duration) (string, error) {
-	icLabel := "ingresscontroller.operator.openshift.io/deployment-ingresscontroller=" + icName
-	var podName string
+// SettledRouterDeploymentAndPod returns the router Deployment and a ready pod
+// from its current ReplicaSet once the Deployment controller has observed the
+// current generation and every replica is updated and available. The boolean
+// is false while a rollout is still in progress or no ready pod exists yet.
+func SettledRouterDeploymentAndPod(ctx context.Context, kc kubernetes.Interface, icName string) (*appsv1.Deployment, string, bool, error) {
+	deployment, err := GetRouterDeployment(ctx, kc, icName)
+	if err != nil {
+		return nil, "", false, err
+	}
+	replicas := int32(1)
+	if deployment.Spec.Replicas != nil {
+		replicas = *deployment.Spec.Replicas
+	}
+	if deployment.Status.ObservedGeneration != deployment.Generation ||
+		deployment.Status.Replicas != replicas ||
+		deployment.Status.UpdatedReplicas != replicas ||
+		deployment.Status.AvailableReplicas != replicas {
+		return deployment, "", false, nil
+	}
+	pod, found, err := routerPodForDeployment(ctx, kc, icName, deployment, "")
+	if err != nil {
+		return deployment, "", false, err
+	}
+	if !found {
+		return deployment, "", false, nil
+	}
+	// Re-read the Deployment so the returned pod and Deployment are guaranteed
+	// to belong to the same generation.
+	current, err := GetRouterDeployment(ctx, kc, icName)
+	if err != nil {
+		return deployment, "", false, err
+	}
+	if current.UID != deployment.UID ||
+		current.Generation != deployment.Generation ||
+		current.Status.ObservedGeneration != deployment.Status.ObservedGeneration {
+		return current, "", false, nil
+	}
+	return deployment, pod, true, nil
+}
+
+// WaitForSettledRouterDeploymentAndPod waits until
+// SettledRouterDeploymentAndPod returns a ready pod, retrying across a router
+// rollout.
+func WaitForSettledRouterDeploymentAndPod(ctx context.Context, kc kubernetes.Interface, icName string, timeout time.Duration) (*appsv1.Deployment, string, error) {
+	var (
+		deployment *appsv1.Deployment
+		pod        string
+		lastState  string
+		lastErr    error
+	)
 	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
-		current, err := kc.AppsV1().Deployments(IngressNamespace).Get(ctx, "router-"+icName, metav1.GetOptions{})
+		current, name, found, err := SettledRouterDeploymentAndPod(ctx, kc, icName)
 		if err != nil {
+			lastErr = err
+			lastState = "failed to read router deployment"
+			return false, nil
+		}
+		if !found {
+			if current != nil {
+				lastState = deployState(current)
+			}
+			return false, nil
+		}
+		deployment, pod, lastErr = current, name, nil
+		return true, nil
+	})
+	if err != nil {
+		if lastErr != nil {
+			return nil, "", fmt.Errorf("router deployment %s did not settle with a ready pod after %s: %s: %w",
+				"router-"+icName, timeout, lastState, lastErr)
+		}
+		return nil, "", fmt.Errorf("router deployment %s did not settle with a ready pod after %s: %s",
+			"router-"+icName, timeout, lastState)
+	}
+	return deployment, pod, nil
+}
+
+// waitForNewRouterPodForCurrentReplicaSet waits for a running, ready pod owned
+// by the current ReplicaSet of the Deployment snapshot that the caller
+// accepted. The old pod name is only a preference, not a rejection: when a
+// rollback returns to an earlier template, Kubernetes may retain the pod that
+// already uses that template instead of creating another pod with a different
+// name.
+func waitForNewRouterPodForCurrentReplicaSet(ctx context.Context, kc kubernetes.Interface, icName string, deployment *appsv1.Deployment, oldPod string, timeout time.Duration) (string, error) {
+	var (
+		podName   string
+		lastState string
+		lastErr   error
+	)
+	err := wait.PollUntilContextTimeout(ctx, PollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		current, err := GetRouterDeployment(ctx, kc, icName)
+		if err != nil {
+			lastErr = err
+			lastState = "failed to read router deployment"
 			return false, nil
 		}
 		if current.Generation != deployment.Generation || current.Status.ObservedGeneration != deployment.Status.ObservedGeneration {
+			lastErr = nil
+			lastState = "router deployment generation changed: " + deployState(current)
 			return false, nil
 		}
-
-		revision := deployment.Annotations["deployment.kubernetes.io/revision"]
-		if revision == "" {
-			return false, nil
-		}
-		replicaSets, err := kc.AppsV1().ReplicaSets(IngressNamespace).List(ctx, metav1.ListOptions{})
+		name, found, err := routerPodForDeployment(ctx, kc, icName, deployment, oldPod)
 		if err != nil {
+			lastErr = err
+			lastState = "failed to find a ready pod from the current ReplicaSet"
 			return false, nil
 		}
-		podTemplateHash := ""
-		for i := range replicaSets.Items {
-			replicaSet := &replicaSets.Items[i]
-			if !metav1.IsControlledBy(replicaSet, deployment) {
-				continue
-			}
-			if replicaSet.Annotations["deployment.kubernetes.io/revision"] == revision {
-				podTemplateHash = replicaSet.Labels["pod-template-hash"]
-				if podTemplateHash == "" {
-					podTemplateHash = replicaSet.Spec.Template.Labels["pod-template-hash"]
-				}
-				break
-			}
-		}
-		if podTemplateHash == "" {
+		if !found {
+			lastErr = nil
+			lastState = "no ready pod from the current ReplicaSet"
 			return false, nil
 		}
-
-		pods, err := kc.CoreV1().Pods(IngressNamespace).List(ctx, metav1.ListOptions{
-			LabelSelector: icLabel + ",pod-template-hash=" + podTemplateHash,
-		})
-		if err != nil {
-			return false, nil
-		}
-		retainedPod := ""
-		for i := range pods.Items {
-			pod := &pods.Items[i]
-			if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
-				continue
-			}
-			if pod.Name == oldPod {
-				retainedPod = pod.Name
-				continue
-			}
-			podName = pod.Name
-			return true, nil
-		}
-		if retainedPod != "" {
-			podName = retainedPod
-			return true, nil
-		}
-		return false, nil
+		podName = name
+		return true, nil
 	})
-	return podName, err
+	if err != nil {
+		if lastErr != nil {
+			return "", fmt.Errorf("router deployment %s did not get a new ready pod after %s: %s: %w",
+				"router-"+icName, timeout, lastState, lastErr)
+		}
+		return "", fmt.Errorf("router deployment %s did not get a new ready pod after %s: %s",
+			"router-"+icName, timeout, lastState)
+	}
+	return podName, nil
+}
+
+// routerPodForDeployment returns a running, ready pod from the ReplicaSet that
+// corresponds to the given Deployment snapshot. The old pod name is preferred
+// over other ready pods but is not required: a rollback may retain a pod that
+// already uses the earlier template.
+func routerPodForDeployment(ctx context.Context, kc kubernetes.Interface, icName string, deployment *appsv1.Deployment, oldPod string) (string, bool, error) {
+	icLabel := "ingresscontroller.operator.openshift.io/deployment-ingresscontroller=" + icName
+	revision := deployment.Annotations["deployment.kubernetes.io/revision"]
+	if revision == "" {
+		return "", false, nil
+	}
+	replicaSets, err := kc.AppsV1().ReplicaSets(IngressNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", false, err
+	}
+	podTemplateHash := ""
+	for i := range replicaSets.Items {
+		replicaSet := &replicaSets.Items[i]
+		if !metav1.IsControlledBy(replicaSet, deployment) {
+			continue
+		}
+		if replicaSet.Annotations["deployment.kubernetes.io/revision"] == revision {
+			podTemplateHash = replicaSet.Labels["pod-template-hash"]
+			if podTemplateHash == "" {
+				podTemplateHash = replicaSet.Spec.Template.Labels["pod-template-hash"]
+			}
+			break
+		}
+	}
+	if podTemplateHash == "" {
+		return "", false, nil
+	}
+
+	pods, err := kc.CoreV1().Pods(IngressNamespace).List(ctx, metav1.ListOptions{
+		LabelSelector: icLabel + ",pod-template-hash=" + podTemplateHash,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	retainedPod := ""
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil || !podReady(pod) {
+			continue
+		}
+		if pod.Name == oldPod {
+			retainedPod = pod.Name
+			continue
+		}
+		return pod.Name, true, nil
+	}
+	if retainedPod != "" {
+		return retainedPod, true, nil
+	}
+	return "", false, nil
+}
+
+// podReady reports whether the pod's Ready condition is true.
+func podReady(pod *corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func CreateICAndWaitForRouterPod(ctx context.Context, dc dynamic.Interface, kc kubernetes.Interface, name string, opts ...ICOption) string {
@@ -1900,6 +2019,32 @@ func ExpectRouterTLSProfile(deployment *appsv1.Deployment, profile configv1.TLSP
 	o.Expect(routerCurves).To(o.Equal(curves), "router deployment has unexpected ROUTER_CURVES")
 }
 
+// ExpectRouterPodTLSProfile verifies the TLS environment of a running router
+// pod against the requested profile and the cluster FIPS state. The router
+// container carries the same values the operator renders into the deployment,
+// so check the running pod after each rollout instead of trusting only the
+// deployment spec.
+func ExpectRouterPodTLSProfile(ctx context.Context, restCfg *rest.Config, kc kubernetes.Interface, podName string, profile configv1.TLSProfileSpec, fips bool) {
+	version, err := TLSVersion(profile.MinTLSVersion)
+	o.Expect(err).NotTo(o.HaveOccurred(), "unsupported TLS version %q", profile.MinTLSVersion)
+	ExpectRouterPodEnv(ctx, restCfg, kc, podName, "SSL_MIN_VERSION", version)
+
+	suites := ExpectedCipherSuites(profile, fips)
+	if suites == "" {
+		ExpectRouterPodEnvAbsent(ctx, restCfg, kc, podName, "ROUTER_CIPHERSUITES")
+	} else {
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERSUITES", suites)
+	}
+	if ciphers := ExpectedCiphers(profile); ciphers != "" {
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERS", ciphers)
+	} else {
+		// The operator always renders ROUTER_CIPHERS, even when the profile
+		// has no TLS 1.2 and earlier ciphers, so it must be present but empty.
+		ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CIPHERS", "")
+	}
+	ExpectRouterPodEnv(ctx, restCfg, kc, podName, "ROUTER_CURVES", ExpectedRouterCurves(profile, fips))
+}
+
 // ExpectICTLSProfile waits for status.tlsProfile of the given IngressController
 // to report the profile the router deployment is expected to carry for the
 // requested profile and FIPS state.
@@ -2670,7 +2815,34 @@ func ElasticIPCapacity(ctx context.Context, client *ec2.Client) (used, limit int
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to describe existing Elastic IPs: %w", err)
 	}
-	return len(addresses.Addresses), limit, nil
+	return elasticIPQuotaUsage(addresses.Addresses), limit, nil
+}
+
+// isBYOIPAddress reports whether address was allocated from an address pool
+// owned by the account rather than Amazon's pool. DescribeAddresses reports
+// Amazon-owned Elastic IPs with the public IPv4 pool "amazon"; BYOIP Elastic
+// IPs carry their BYOIP pool ID, and customer-owned (Outpost) Elastic IPs carry
+// CustomerOwnedIpv4Pool. AWS does not count BYOIP or customer-owned
+// allocations against the Elastic IP quota.
+func isBYOIPAddress(address ec2types.Address) bool {
+	if aws.ToString(address.CustomerOwnedIpv4Pool) != "" {
+		return true
+	}
+	pool := aws.ToString(address.PublicIpv4Pool)
+	return pool != "" && pool != "amazon"
+}
+
+// elasticIPQuotaUsage returns the number of addresses that count against the
+// account's VPC Elastic IP quota.
+func elasticIPQuotaUsage(addresses []ec2types.Address) int {
+	used := 0
+	for _, address := range addresses {
+		if isBYOIPAddress(address) {
+			continue
+		}
+		used++
+	}
+	return used
 }
 
 // HasElasticIPCapacity reports whether needed additional Elastic IPs fit
@@ -2682,6 +2854,13 @@ func HasElasticIPCapacity(ctx context.Context, client *ec2.Client, needed int) (
 	}
 	message := fmt.Sprintf("Skipping because the AWS account has %d of %d Elastic IPs allocated and this test needs %d more", used, limit, needed)
 	return used+needed <= limit, message, nil
+}
+
+// IsElasticIPQuotaExceeded reports whether err is EC2's AddressLimitExceeded
+// error. The capacity pre-check cannot reserve addresses, so an allocation can
+// still fail with this error when another caller consumes the quota first.
+func IsElasticIPQuotaExceeded(err error) bool {
+	return isAWSErrorCode(err, "AddressLimitExceeded")
 }
 
 func WaitForElasticIPsAssociated(ctx context.Context, client *ec2.Client, allocationIDs []string, timeout time.Duration) error {
