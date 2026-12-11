@@ -126,6 +126,43 @@ func TestTLSConfigFromProfile(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Nil(t, cfg.CurvePreferences, "expected nil CurvePreferences for empty groups, got %v", cfg.CurvePreferences)
 	})
+
+	t.Run("omitted ciphers use secure defaults", func(t *testing.T) {
+		spec := &configv1.TLSProfileSpec{
+			MinTLSVersion: configv1.VersionTLS12,
+		}
+		cfg, err := TLSConfigFromProfile(log, spec)
+		assert.NoError(t, err)
+		assert.NotEmpty(t, cfg.CipherSuites, "expected SecureTLSConfig defaults when ciphers are omitted")
+	})
+
+	t.Run("partially supported ciphers keep intersection", func(t *testing.T) {
+		spec := &configv1.TLSProfileSpec{
+			Ciphers: []string{
+				"ECDHE-RSA-AES128-GCM-SHA256",
+				"NOT-A-REAL-CIPHER",
+			},
+			MinTLSVersion: configv1.VersionTLS12,
+		}
+		cfg, err := TLSConfigFromProfile(log, spec)
+		assert.NoError(t, err)
+		require.Len(t, cfg.CipherSuites, 1)
+		assert.Equal(t, uint16(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256), cfg.CipherSuites[0])
+	})
+
+	t.Run("nonempty wholly unsupported ciphers return error", func(t *testing.T) {
+		spec := &configv1.TLSProfileSpec{
+			Ciphers: []string{
+				"NOT-A-REAL-CIPHER",
+				"ALSO-NOT-A-REAL-CIPHER",
+			},
+			MinTLSVersion: configv1.VersionTLS12,
+		}
+		cfg, err := TLSConfigFromProfile(log, spec)
+		assert.Error(t, err, "expected error when custom ciphers map to no supported suites")
+		assert.Nil(t, cfg)
+		assert.Contains(t, err.Error(), "produced no supported cipher suites")
+	})
 }
 
 func TestTLSProfileSpecForSecurityProfile(t *testing.T) {
