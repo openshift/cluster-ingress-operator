@@ -80,7 +80,7 @@ rules:
 
 # --- Istiod runtime RBAC (generated) ---
 # Source: every supported vendored Istiod chart at v*/charts/istiod.
-# Union across supported versions: v1.27.3, v1.27.5, v1.27.8, v1.27.9, v1.28.10, v1.28.4, v1.28.5, v1.28.6, v1.28.8, v1.30.1, v1.30.3, v1.30.4
+# Union across supported versions: v1.26.2, v1.26.3, v1.26.4, v1.26.6, v1.26.8, v1.27.3, v1.27.5, v1.27.8, v1.27.9, v1.28.10, v1.28.4, v1.28.5, v1.28.6, v1.28.8
 - apiGroups:
   - admissionregistration.k8s.io
   resources:
@@ -241,7 +241,6 @@ rules:
   - gateway.networking.x-k8s.io
   resources:
   - xbackendtrafficpolicies/status
-  - xlistenersets/status
   verbs:
   - update
   - patch
@@ -270,7 +269,7 @@ rules:
   - patch
   - delete
 - apiGroups:
-  - inference.networking.k8s.io
+  - inference.networking.x-k8s.io
   resources:
   - inferencepools
   verbs:
@@ -278,7 +277,7 @@ rules:
   - watch
   - list
 - apiGroups:
-  - inference.networking.k8s.io
+  - inference.networking.x-k8s.io
   resources:
   - inferencepools/status
   verbs:
@@ -394,6 +393,7 @@ rules:
   - replicationcontrollers
   - namespaces
   - secrets
+  - configmaps
   verbs:
   - get
   - list
@@ -477,22 +477,22 @@ rules:
   - gateway.networking.x-k8s.io
   resources:
   - xbackendtrafficpolicies/status
+  - xlistenersets/status
   verbs:
   - update
   - patch
 - apiGroups:
-  - gateway.networking.k8s.io
+  - inference.networking.k8s.io
   resources:
-  - backendtlspolicies/status
-  - gatewayclasses/status
-  - gateways/status
-  - grpcroutes/status
-  - httproutes/status
-  - referencegrants/status
-  - tcproutes/status
-  - tlsroutes/status
-  - udproutes/status
-  - listenersets/status
+  - inferencepools
+  verbs:
+  - get
+  - watch
+  - list
+- apiGroups:
+  - inference.networking.k8s.io
+  resources:
+  - inferencepools/status
   verbs:
   - update
   - patch
@@ -506,7 +506,6 @@ rules:
   - replicationcontrollers
   - namespaces
   - secrets
-  - configmaps
   verbs:
   - get
   - list
@@ -519,7 +518,6 @@ rules:
 - apiGroups:
   - extensions.istio.io
   resources:
-  - trafficextensions
   - wasmplugins
   verbs:
   - '*'
