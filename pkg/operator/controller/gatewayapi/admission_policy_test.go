@@ -149,9 +149,7 @@ func TestReconcile_Managed_CreatesVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -231,9 +229,7 @@ func TestReconcile_Managed_InfraHA_CreatesPodBoundVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -312,9 +308,7 @@ func TestReconcile_Managed_InfraExternal_CreatesSAOnlyVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -394,9 +388,7 @@ func TestReconcile_Managed_InfraIBMCloud_CreatesSAOnlyVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -470,9 +462,7 @@ func TestReconcile_Unmanaged_DeletesVAP(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -570,9 +560,7 @@ func TestReconcile_Unmanaged_VAPDeleteFails_ReturnsError(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1171,7 +1159,7 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 		assert.Empty(t, cl.Deleted)
 	})
 
-	t.Run("Unmanaged mode calls SailUninstaller before deleting VAP", func(t *testing.T) {
+	t.Run("Unmanaged mode calls IstioUninstaller before deleting VAP", func(t *testing.T) {
 		ingressObj := &operatorv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
 			Spec: operatorv1.IngressSpec{
@@ -1193,10 +1181,10 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 			Updated: []client.Object{},
 			Deleted: []client.Object{},
 		}
-		uninstaller := &fakeSailUninstaller{}
+		uninstaller := &fakeIstioUninstaller{}
 		r := &reconciler{
 			client: cl,
-			config: Config{SailUninstaller: uninstaller},
+			config: Config{IstioUninstaller: uninstaller},
 		}
 		snapshot := ingressModeSnapshot{
 			desiredMode: operatorv1.GatewayAPIManagementModeUnmanaged,
@@ -1205,11 +1193,11 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 		}
 		err := r.reconcileAdmissionPolicyTransition(context.Background(), snapshot)
 		assert.NoError(t, err)
-		assert.True(t, uninstaller.called, "SailUninstaller.UninstallSail must be called")
+		assert.True(t, uninstaller.called, "IstioUninstaller.UninstallIstio must be called")
 		assert.Len(t, cl.Deleted, 2, "both VAP and binding should be deleted after Sail uninstall")
 	})
 
-	t.Run("Unmanaged mode propagates SailUninstaller error and skips VAP deletion", func(t *testing.T) {
+	t.Run("Unmanaged mode propagates IstioUninstaller error and skips VAP deletion", func(t *testing.T) {
 		ingressObj := &operatorv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
 			Spec: operatorv1.IngressSpec{
@@ -1231,10 +1219,10 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 			Updated: []client.Object{},
 			Deleted: []client.Object{},
 		}
-		uninstaller := &fakeSailUninstaller{err: fmt.Errorf("simulated uninstall failure")}
+		uninstaller := &fakeIstioUninstaller{err: fmt.Errorf("simulated uninstall failure")}
 		r := &reconciler{
 			client: cl,
-			config: Config{SailUninstaller: uninstaller},
+			config: Config{IstioUninstaller: uninstaller},
 		}
 		snapshot := ingressModeSnapshot{
 			desiredMode: operatorv1.GatewayAPIManagementModeUnmanaged,
@@ -1244,11 +1232,11 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 		err := r.reconcileAdmissionPolicyTransition(context.Background(), snapshot)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "Sail uninstall failed")
-		assert.True(t, uninstaller.called, "SailUninstaller.UninstallSail must be called even when it fails")
+		assert.True(t, uninstaller.called, "IstioUninstaller.UninstallIstio must be called even when it fails")
 		assert.Empty(t, cl.Deleted, "VAP must not be deleted when Sail uninstall fails")
 	})
 
-	t.Run("Unmanaged mode without SailUninstaller still deletes VAP", func(t *testing.T) {
+	t.Run("Unmanaged mode without IstioUninstaller still deletes VAP", func(t *testing.T) {
 		ingressObj := &operatorv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
 			Spec: operatorv1.IngressSpec{
@@ -1278,10 +1266,10 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 		}
 		err := r.reconcileAdmissionPolicyTransition(context.Background(), snapshot)
 		assert.NoError(t, err)
-		assert.Len(t, cl.Deleted, 2, "VAP deletion must proceed when SailUninstaller is nil")
+		assert.Len(t, cl.Deleted, 2, "VAP deletion must proceed when IstioUninstaller is nil")
 	})
 
-	t.Run("Managed mode does not call SailUninstaller", func(t *testing.T) {
+	t.Run("Managed mode does not call IstioUninstaller", func(t *testing.T) {
 		ingressObj := &operatorv1.Ingress{
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
 			Spec: operatorv1.IngressSpec{
@@ -1301,10 +1289,10 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 			Updated: []client.Object{},
 			Deleted: []client.Object{},
 		}
-		uninstaller := &fakeSailUninstaller{}
+		uninstaller := &fakeIstioUninstaller{}
 		r := &reconciler{
 			client: cl,
-			config: Config{SailUninstaller: uninstaller},
+			config: Config{IstioUninstaller: uninstaller},
 		}
 		snapshot := ingressModeSnapshot{
 			desiredMode: operatorv1.GatewayAPIManagementModeManaged,
@@ -1313,21 +1301,21 @@ func TestReconcileAdmissionPolicyTransition(t *testing.T) {
 		}
 		err := r.reconcileAdmissionPolicyTransition(context.Background(), snapshot)
 		assert.NoError(t, err)
-		assert.False(t, uninstaller.called, "SailUninstaller must not be called in Managed mode")
+		assert.False(t, uninstaller.called, "IstioUninstaller must not be called in Managed mode")
 	})
 }
 
-// fakeSailUninstaller is a test double for SailUninstaller.
-type fakeSailUninstaller struct {
+// fakeIstioUninstaller is a test double for IstioUninstaller.
+type fakeIstioUninstaller struct {
 	called bool
 	err    error
-	// onUninstall, if set, is invoked synchronously before UninstallSail
+	// onUninstall, if set, is invoked synchronously before UninstallIstio
 	// returns, letting tests observe state (e.g. ModeAccessor) exactly
 	// at the moment the uninstall happens.
 	onUninstall func()
 }
 
-func (f *fakeSailUninstaller) UninstallSail(_ context.Context) error {
+func (f *fakeIstioUninstaller) UninstallIstio(_ context.Context) error {
 	f.called = true
 	if f.onUninstall != nil {
 		f.onUninstall()

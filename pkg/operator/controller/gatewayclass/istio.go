@@ -34,7 +34,18 @@ const (
 	subscriptionPrefix = "operators.coreos.com/"
 
 	wafOtelCollectorAnnotation = "internal.do-not-use.openshift.io/waf-otel-collector"
+
+	// WorkloadPartitioningManagementAnnotationKey is the annotation key for
+	// workload partitioning.
+	WorkloadPartitioningManagementAnnotationKey = "target.workload.openshift.io/management"
+	// WorkloadPartitioningManagementPreferredScheduling is the annotation
+	// value for preferred scheduling of workload.
+	WorkloadPartitioningManagementPreferredScheduling = `{"effect": "PreferredDuringScheduling"}`
 )
+
+// systemClusterCriticalPriorityClassName is the keyword to specify
+// cluster-critical priority class in a pod's spec.priorityClassName.
+const systemClusterCriticalPriorityClassName = "system-cluster-critical"
 
 // overwriteOLMManagedCRDFunc is used as a predicate function by the Sail Library to determine
 // whether to take ownership of a CRD. Returns true if the owning OLM subscription
@@ -124,10 +135,109 @@ func (r *reconciler) overwriteOLMManagedCRDFunc(ctx context.Context, crd *apiext
 	return true
 }
 
+// inferencepoolCrdExists returns a Boolean value indicating whether the
+// InferencePool CRD exists under the inference.networking.k8s.io or
+// inference.networking.x-k8s.io API group.
+func (r *reconciler) inferencepoolCrdExists(ctx context.Context) (bool, error) {
+	if v, err := r.crdExists(ctx, inferencepoolCrdName); err != nil {
+		return false, err
+	} else if v {
+		return true, nil
+	}
+
+	if v, err := r.crdExists(ctx, inferencepoolExperimentalCrdName); err != nil {
+		return false, err
+	} else if v {
+		return true, nil
+	}
+
+	return false, nil
+}
+
+// crdExists returns a Boolean value indicating whether the named CRD exists.
+func (r *reconciler) crdExists(ctx context.Context, crdName string) (bool, error) {
+	namespacedName := types.NamespacedName{Name: crdName}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := r.cache.Get(ctx, namespacedName, &crd); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get CRD %s: %w", crdName, err)
+	}
+	return true, nil
+}
+
+// gatewayAPIPilotEnv returns the pilot environment variables for configuring
+// Istio's Gateway API controller with OpenShift-specific settings.
+func gatewayAPIPilotEnv(enableInferenceExtension bool) map[string]string {
+	env := map[string]string{
+		// Enable Gateway API.
+		"PILOT_ENABLE_GATEWAY_API": "true",
+		// Do not enable experimental Gateway API features.
+		"PILOT_ENABLE_ALPHA_GATEWAY_API": "false",
+		// Enable Istio to update status of Gateway API resources.
+		"PILOT_ENABLE_GATEWAY_API_STATUS": "true",
+		// Enable automated deployment, so that Istio creates an Envoy
+		// proxy deployment and a service load-balancer for a gateway.
+		"PILOT_ENABLE_GATEWAY_API_DEPLOYMENT_CONTROLLER": "true",
+		// Do not enable Istio's gatewayclass controller, which creates
+		// the default gatewayclass.  (Only the cluster-admin should be
+		// managing the gatewayclass.)
+		"PILOT_ENABLE_GATEWAY_API_GATEWAYCLASS_CONTROLLER": "false",
+		// Set the default gatewayclass name for the gatewayclass
+		// controller.  We do not enable the gatewayclass controller,
+		// which otherwise would create the default gatewayclass.
+		// However, Istio's deployment controller also uses this
+		// setting, namely by reconciling gateways that specify this
+		// gatewayclass (irrespective of the controller name that the
+		// gatewayclass specifies), so we don't want to leave this at
+		// the default value, which is "istio".  If we didn't set this,
+		// then our Istiod instance might try to reconcile gateways
+		// belonging to an unrelated Istiod instance.
+		"PILOT_GATEWAY_API_DEFAULT_GATEWAYCLASS_NAME": controller.OpenShiftDefaultGatewayClassName,
+		// Only reconcile resources that are associated with
+		// gatewayclasses that have our controller name.
+		"PILOT_GATEWAY_API_CONTROLLER_NAME": controller.OpenShiftGatewayClassControllerName,
+		// Don't create an "istio-remote" gatewayclass for
+		// "multi-network gateways".  This is an Istio feature that I
+		// haven't really found any explanation for.
+		"PILOT_MULTI_NETWORK_DISCOVER_GATEWAY_API": "false",
+		// Don't allow Istio's "manual deployment" feature, which would
+		// allow a gateway to specify an existing service.  Only allow
+		// "automated deployment", meaning Istio creates a new load-
+		// balancer service for each gateway.
+		"ENABLE_GATEWAY_API_MANUAL_DEPLOYMENT": "false",
+		// Only create CA Bundle CM in namespaces where there are
+		// Gateway API Gateways
+		"PILOT_ENABLE_GATEWAY_API_CA_CERT_ONLY": "true",
+		// Disable CRL configmap creation. CRL is for revoking
+		// intermediate CA certificates in service mesh deployments
+		// with plugged-in enterprise CAs. We use a self-signed CA
+		// for internal control plane traffic and don't support
+		// custom CAs, so CRL serves no purpose.
+		"PILOT_ENABLE_CA_CRL": "false",
+		// Don't copy labels or annotations from gateways to resources
+		// that Istiod creates for that gateway.  This is an Istio-
+		// specific behavior which might not be supported by other
+		// Gateway API implementations and that could allow the end-user
+		// to inject unsupported configuration, for example using
+		// service annotations.
+		"PILOT_ENABLE_GATEWAY_API_COPY_LABELS_ANNOTATIONS": "false",
+		// Ignore UDPRoute resources. CIO installs the CRD from the Gateway
+		// API v1.6.3 standard channel, but the OpenShift Gateway API
+		// implementation does not support this resource kind.
+		"PILOT_IGNORE_RESOURCES": "udproutes.gateway.networking.k8s.io",
+	}
+	if enableInferenceExtension {
+		env["ENABLE_GATEWAY_API_INFERENCE_EXTENSION"] = "true"
+	}
+	return env
+}
+
 // ensureIstio installs or updates Istio using the Sail Library.
 // It returns an error if the installation fails.
 func (r *reconciler) ensureIstio(ctx context.Context, istioVersion string, gatewayclasses []gatewayapiv1.GatewayClass, infraConfig *configv1.Infrastructure) error {
-	sailInstaller := r.sailInstaller
+	istioInstaller := r.istioInstaller
 
 	enableInferenceExtension, err := r.inferencepoolCrdExists(ctx)
 	if err != nil {
@@ -159,25 +269,25 @@ func (r *reconciler) ensureIstio(ctx context.Context, istioVersion string, gatew
 	opts.OverwriteOLMManagedCRD = r.overwriteOLMManagedCRDFunc
 
 	// Re-check AllowDependents immediately before installing, while
-	// holding sailLifecycleMu (shared with UninstallSail). Building opts
+	// holding istioLifecycleMu (shared with UninstallIstio). Building opts
 	// above involves several API calls, during which management mode may
 	// have transitioned to Unmanaged; the earlier AllowDependents check
-	// in reconcileWithSailLibrary is too far removed from this call to be
-	// race-free on its own. Holding the same lock as UninstallSail makes
+	// in Reconcile is too far removed from this call to be
+	// race-free on its own. Holding the same lock as UninstallIstio makes
 	// this check-then-act sequence indivisible with respect to a
 	// concurrent uninstall, so a stale Apply can never land after an
 	// Uninstall has completed.
-	r.sailLifecycleMu.Lock()
-	defer r.sailLifecycleMu.Unlock()
+	r.istioLifecycleMu.Lock()
+	defer r.istioLifecycleMu.Unlock()
 	if !r.modeAccessor.AllowDependents() {
 		log.Info("management mode no longer allows dependents, skipping Istio install")
 		return nil
 	}
 
 	// Apply triggers asynchronous installation/update. Helm charts are only applied
-	// if options or values have changed. Status is checked later via r.sailInstaller.Status()
+	// if options or values have changed. Status is checked later via r.istioInstaller.Status()
 	// and mapped to GatewayClass conditions.
-	if err := sailInstaller.Apply(opts); err != nil {
+	if err := istioInstaller.Apply(opts); err != nil {
 		return fmt.Errorf("failed to apply Istio installation options: %w", err)
 	}
 

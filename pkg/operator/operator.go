@@ -140,7 +140,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	if err != nil {
 		return nil, err
 	}
-	gatewayAPIWithoutOLMEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIWithoutOLM)
 	gatewayAPIManagementModeEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIManagementMode)
 	ingressControllerDCMEnabled := featureGates.Enabled(features.FeatureGateIngressControllerDynamicConfigurationManager)
 	featureMultiHAProxyEnabled := featureGates.Enabled(features.FeatureGateIngressControllerMultipleHAProxyVersions)
@@ -157,7 +156,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	for _, cap := range cv.Status.Capabilities.EnabledCapabilities {
 		enabledCapabilities.Insert(cap)
 	}
-	marketplaceEnabled := enabledCapabilities.Has(configv1.ClusterVersionCapabilityMarketplace)
 	olmEnabled := enabledCapabilities.Has(configv1.ClusterVersionCapabilityOperatorLifecycleManager)
 
 	// Configure the metrics server options.
@@ -265,10 +263,7 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		DefaultHAProxyVersion:           config.DefaultHAProxyVersion,
 		CanaryImage:                     config.CanaryImage,
 		OperatorReleaseVersion:          config.OperatorReleaseVersion,
-		MarketplaceEnabled:              marketplaceEnabled,
 		OperatorLifecycleManagerEnabled: olmEnabled,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
-		GatewayAPIOperatorVersion:       config.GatewayAPIOperatorVersion,
 		ModeAccessor:                    modeAccessor,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to create status controller: %v", err)
@@ -356,16 +351,13 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	gatewayclassControllerConfig := gatewayclasscontroller.Config{
 		OperatorNamespace:               config.Namespace,
 		OperandNamespace:                operatorcontroller.DefaultOperandNamespace,
-		GatewayAPIOperatorCatalog:       config.GatewayAPIOperatorCatalog,
-		GatewayAPIOperatorChannel:       config.GatewayAPIOperatorChannel,
 		GatewayAPIOperatorVersion:       config.GatewayAPIOperatorVersion,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
 		OperatorLifecycleManagerEnabled: olmEnabled,
 		IstioVersion:                    config.IstioVersion,
 		Context:                         ctx,
 	}
 
-	gatewayClassController, sailUninstaller, err := gatewayclasscontroller.NewUnmanaged(mgr, gatewayclassControllerConfig, modeAccessor)
+	gatewayClassController, istioUninstaller, err := gatewayclasscontroller.NewUnmanaged(mgr, gatewayclassControllerConfig, modeAccessor)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gatewayclass controller: %w", err)
 	}
@@ -399,11 +391,8 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 
 	// Set up the gatewayapi controller.
 	if _, err := gatewayapicontroller.New(mgr, gatewayapicontroller.Config{
-		MarketplaceEnabled:              marketplaceEnabled,
-		OperatorLifecycleManagerEnabled: olmEnabled,
-		GatewayAPIWithoutOLMEnabled:     gatewayAPIWithoutOLMEnabled,
-		ModeAccessor:                    modeAccessor,
-		SailUninstaller:                 sailUninstaller,
+		ModeAccessor:     modeAccessor,
+		IstioUninstaller: istioUninstaller,
 		DependentControllers: []controller.Controller{
 			gatewayClassController,
 			gatewayServiceDNSController,
