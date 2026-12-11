@@ -257,7 +257,11 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	// The canary node placement gate requires the operator Ingress CRD,
 	// which may not exist yet on clusters upgrading from releases that
 	// did not ship it.
-	canaryNodePlacementEnabled := featureGates.Enabled(features.FeatureGateIngressCanaryNodePlacement) && ingressCRDExists
+	canaryNodePlacementGateEnabled := featureGates.Enabled(features.FeatureGateIngressCanaryNodePlacement)
+	if canaryNodePlacementGateEnabled && !ingressCRDExists {
+		log.Info("IngressCanaryNodePlacement feature gate is enabled but CRD ingresses.operator.openshift.io is missing; canary node placement will remain disabled until the operator restarts")
+	}
+	canaryNodePlacementEnabled := canaryNodePlacementGateEnabled && ingressCRDExists
 
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(enableGatewayAPIManagementMode)
 
