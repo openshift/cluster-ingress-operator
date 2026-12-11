@@ -195,6 +195,7 @@ make gatewayapi-conformance          # Gateway API conformance tests
 - **Test naming conventions**:
   - `Test_foo` — general test for function `foo`
   - `TestFooFunctionality` — test for specific functionality in `foo`
+- **Test contexts**: In Go test code, use `t.Context()` for context-aware APIs called during the normal test body or from helpers invoked before test completion. Do not use `t.Context()` inside functions registered with `t.Cleanup`, or in helpers that are only called from cleanup, because `t.Context()` is canceled before cleanup callbacks run. Cleanup code should create a fresh bounded context, typically `context.WithTimeout(context.Background(), timeout)`.
 
 ### Test Organization
 
