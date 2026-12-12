@@ -27,7 +27,7 @@ import (
 func waitForIngressControllerConditionsMetrics(t *testing.T, prometheusClient prometheusv1.API) error {
 	t.Logf("Waiting for ingress_controller_conditions to be present")
 	if err := wait.PollUntilContextTimeout(t.Context(), 1*time.Second, DefaultRetryTimeout, false, func(ctx context.Context) (bool, error) {
-		result, _, err := prometheusClient.Query(ctx, "ingress_controller_conditions", time.Now())
+		result, _, _, err := prometheusClient.Query(ctx, "ingress_controller_conditions", time.Now())
 		if err != nil {
 			t.Logf("Failed to fetch metrics: %v, retrying...", err)
 			return false, nil

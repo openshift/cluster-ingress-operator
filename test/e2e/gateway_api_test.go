@@ -1943,7 +1943,7 @@ func createPrometheusClient(t *testing.T) prometheusv1.API {
 func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expected float64, msg string) {
 	t.Helper()
 	assert.Eventually(t, func() bool {
-		result, _, err := client.Query(t.Context(), query, time.Now())
+		result, _, _, err := client.Query(t.Context(), query, time.Now())
 		if err != nil {
 			t.Logf("failed to query Prometheus: %v", err)
 			return false
@@ -1965,7 +1965,7 @@ func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expe
 func assertMetricGone(t *testing.T, client prometheusv1.API, query string, msg string) {
 	t.Helper()
 	assert.Eventually(t, func() bool {
-		result, _, err := client.Query(t.Context(), query, time.Now())
+		result, _, _, err := client.Query(t.Context(), query, time.Now())
 		if err != nil {
 			t.Logf("failed to query Prometheus: %v", err)
 			return false
