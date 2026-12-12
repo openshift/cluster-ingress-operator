@@ -1340,6 +1340,19 @@ func Test_validateTLSSecurityProfileInheritedCustom(t *testing.T) {
 			expectError: true,
 		},
 		{
+			description: "inherited custom profile with empty ciphers and minimum TLS 1.3 is accepted",
+			profile: &configv1.TLSSecurityProfile{
+				Type: configv1.TLSProfileCustomType,
+				Custom: &configv1.CustomTLSProfile{
+					TLSProfileSpec: configv1.TLSProfileSpec{
+						Ciphers:       []string{},
+						MinTLSVersion: configv1.VersionTLS13,
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
 			description: "inherited custom profile without TLS 1.3 cipher and minimum TLS 1.3 is rejected",
 			profile: &configv1.TLSSecurityProfile{
 				Type: configv1.TLSProfileCustomType,
