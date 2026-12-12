@@ -3809,9 +3809,11 @@ func TestDesiredRouterDeploymentTLSGroups(t *testing.T) {
 		//	TLSGroupX25519,
 		//	TLSGroupSecP256r1,
 		//	TLSGroupSecP384r1,
-		// The else-branch fallback (which also includes secp521r1) is only
-		// reached when the TLSCurvePreferences feature gate is disabled and
-		// Groups is absent entirely.
+		// These come from configv1.TLSProfiles in the vendored openshift/api,
+		// so the expectations below follow the vendored API, not this operator.
+		// The else-branch fallback (X25519MLKEM768, secp384r1, secp521r1) is
+		// only reached when the TLSCurvePreferences feature gate is disabled
+		// and Groups is absent entirely.
 		{
 			name:        "Pre-defined: Groups passed through when FIPS is not enabled",
 			fipsEnabled: false,
@@ -3862,20 +3864,22 @@ func TestDesiredRouterDeploymentTLSGroups(t *testing.T) {
 				configv1.TLSGroupX25519,
 			},
 			expectedEnv: []envData{
-				// Entire list is non-FIPS; must fall back to SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1:secp521r1.
-				{"ROUTER_CURVES", true, "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1:secp521r1"},
+				// Entire list is non-FIPS; must fall back to SecP256r1MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1.
+				// The fallback must not include classical-only secp256r1.
+				{"ROUTER_CURVES", true, "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1"},
 			},
 		},
 		// ── Feature-gate disabled (Groups field absent) ──────────────────────
 		{
 			// When TLSCurvePreferences is disabled, Groups is absent from the
 			// profile spec and the operator falls back to its own built-in
-			// defaults, which include secp521r1 (P-521).
+			// defaults, which include secp521r1 (P-521) but neither
+			// classical-only X25519 nor classical-only secp256r1 (P-256).
 			name:           "Gate-disabled: operator built-in defaults include P-521 when FIPS is not enabled",
 			fipsEnabled:    false,
 			explicitGroups: []configv1.TLSGroup{}, // non-nil but empty → Custom profile with no groups
 			expectedEnv: []envData{
-				{"ROUTER_CURVES", true, "X25519MLKEM768:X25519:secp256r1:secp384r1:secp521r1"},
+				{"ROUTER_CURVES", true, "X25519MLKEM768:secp384r1:secp521r1"},
 			},
 		},
 		{
@@ -3883,8 +3887,8 @@ func TestDesiredRouterDeploymentTLSGroups(t *testing.T) {
 			fipsEnabled:    true,
 			explicitGroups: []configv1.TLSGroup{}, // non-nil but empty → Custom profile with no groups
 			expectedEnv: []envData{
-				// X25519MLKEM768 and X25519 filtered; PQ hybrids prepended to remainder.
-				{"ROUTER_CURVES", true, "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1:secp521r1"},
+				// X25519MLKEM768 filtered; PQ hybrids prepended to remainder.
+				{"ROUTER_CURVES", true, "SecP256r1MLKEM768:SecP384r1MLKEM1024:secp384r1:secp521r1"},
 			},
 		},
 	}
