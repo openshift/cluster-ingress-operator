@@ -280,6 +280,36 @@ including the TLS and destination-CA cases above. On clusters without the
 OCP-57089, and OCP-85950. These cases create pods from the payload tools image,
 and the support matrix lists OCP-57089 and OCP-85950 as requiring the capability.
 
+### TLS case notes
+
+* OCP-88875 reads the default router deployment and a running, ready
+  `router-default` pod without modifying them. Expected curves come from the
+  default IngressController's requested TLS profile and the cluster FIPS
+  state, so a custom cluster TLS profile is handled correctly. Deployment
+  replica settlement is rechecked after selecting the ready pod. Each
+  default-router polling attempt and the explicit curve-verification step
+  use separate shared 30-second exec deadlines, honoring earlier caller
+  deadlines.
+* OCP-25702 and OCP-43284 check `SSL_MIN_VERSION`, `ROUTER_CIPHERS`,
+  `ROUTER_CIPHERSUITES`, and `ROUTER_CURVES` in a ready router pod from the
+  current ReplicaSet after each rollout, in addition to the deployment and
+  `status.tlsProfile` checks. Each profile's exec checks share a 30-second
+  context deadline, or the caller's deadline if it is earlier, so a stalled
+  SPDY stream cannot block the remaining checks indefinitely. Both deployment
+  and pod checks require `ROUTER_CIPHERS` to be present but empty when the
+  requested profile has no TLS 1.2 or earlier ciphers. OCP-43284's two HAProxy
+  configuration checks use a separate shared 30-second exec deadline, also
+  honoring an earlier caller deadline.
+* Curve and FIPS Old-profile `ROUTER_CIPHERS` expectations intentionally differ
+  from the legacy OTP cases: they follow the current ingress operator's
+  rendering rather than OTP's older hard-coded values. Default curves include
+  `secp521r1` and the `X25519MLKEM768` post-quantum hybrid. In FIPS mode,
+  Curve25519-based groups are removed and the NIST P-curve ML-KEM hybrids
+  `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` are prepended if absent. The
+  Old-profile `ROUTER_CIPHERS` expectation retains the requested TLS 1.2 and
+  earlier cipher list in FIPS mode; only the TLS 1.3 `ROUTER_CIPHERSUITES` list
+  is filtered for FIPS approval by the operator.
+
 ### Run only `cloud_load_balancer.go` cases
 
 ```bash
@@ -312,10 +342,18 @@ running the named command directly on a hosted cluster, omit those two specs.
 * OCP-75440 discovers installer-created public subnets and configures them on
   an AWS NLB. It uses the `auto-delete-load-balancer` annotation to replace the
   Service.
-* OCP-75499 allocates two sets of AWS Elastic IPs, assigns each set in turn to
-  an NLB, and releases the addresses during cleanup. Each set uses one EIP per
-  selected subnet, capped at two subnets and reduced to one if required by
-  the available account quota.
+* OCP-75499 selects at most two discovered public subnets and allocates two
+  sets of AWS Elastic IPs, with one address per selected subnet in each set.
+  If the capacity pre-check cannot accommodate both sets on two subnets, the
+  case retries the pre-check with one subnet; it skips if that also exceeds
+  capacity. Both sets and the NLB use the same selected subnets. Each set is
+  assigned in turn, and both replacements must settle with `Available=True`,
+  `Progressing=False`, and `Degraded=False`, expose an AWS ELB hostname, and
+  associate the selected addresses. The capacity pre-check does not count
+  BYOIP or customer-owned allocations. An allocation-time
+  `AddressLimitExceeded` skips the case only after partial allocations are
+  released; if the second set hits quota, the first set is also released and
+  checked before skipping. Cleanup failures fail the test.
 
 ### Run only `tuning.go` cases
 
