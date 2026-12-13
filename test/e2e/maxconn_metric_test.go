@@ -114,7 +114,7 @@ func waitForMaxConnectionsMetric(t *testing.T, prometheusClient prometheusv1.API
 	query := fmt.Sprintf(`haproxy_max_connections{namespace="openshift-ingress",service="%s"}`, serviceName)
 	t.Logf("waiting for haproxy_max_connections{service=%q} to become %d", serviceName, expectedValue)
 	return wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
-		result, _, err := prometheusClient.Query(ctx, query, time.Now())
+		result, _, _, err := prometheusClient.Query(ctx, query, time.Now())
 		if err != nil {
 			t.Logf("failed to query haproxy_max_connections: %v, retrying...", err)
 			return false, nil
