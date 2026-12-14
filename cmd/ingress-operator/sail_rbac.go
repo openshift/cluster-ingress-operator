@@ -13,7 +13,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 	"github.com/spf13/cobra"
 
-	"github.com/istio-ecosystem/sail-operator/chart"
+	"github.com/istio-ecosystem/sail-operator/chart/crds"
 	"github.com/istio-ecosystem/sail-operator/pkg/helm"
 	"github.com/istio-ecosystem/sail-operator/pkg/install"
 	resources "github.com/istio-ecosystem/sail-operator/resources"
@@ -172,7 +172,7 @@ func appendUniqueRules(allRules, rules []rbacv1.PolicyRule, seen map[string]stru
 // to add user-facing view, edit, and admin permissions for Sail Operator CRDs.
 // This is the standard way to ship user-facing RBAC with CRDs, and cluster-ingress-operator installs those CRDs when OSSM has not already installed them.
 func aggregationUserRBACRules() ([]rbacv1.PolicyRule, error) {
-	entries, err := fs.ReadDir(chart.CRDsFS, ".")
+	entries, err := fs.ReadDir(crds.FS, ".")
 	if err != nil {
 		return nil, fmt.Errorf("reading Sail CRDs: %w", err)
 	}
@@ -180,7 +180,7 @@ func aggregationUserRBACRules() ([]rbacv1.PolicyRule, error) {
 	groupResources := map[string][]string{}
 	var groups []string
 	for _, entry := range entries {
-		content, err := fs.ReadFile(chart.CRDsFS, entry.Name())
+		content, err := fs.ReadFile(crds.FS, entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("reading Sail CRD %s: %w", entry.Name(), err)
 		}
@@ -213,7 +213,7 @@ func aggregationUserRBACRules() ([]rbacv1.PolicyRule, error) {
 // renderAndExtract renders one supported Istiod chart with the same defaults the
 // library uses, so the generated superset tracks the roles it will create.
 func renderAndExtract(chartPath string) ([]renderedRBACObject, error) {
-	values := install.GatewayAPIDefaults(renderNamespace)
+	values := install.GatewayAPIDefaults()
 	helmValues := helm.FromValues(values)
 
 	rendered, err := helm.RenderChart(resources.FS, chartPath, helmValues, renderNamespace, renderRelease)
