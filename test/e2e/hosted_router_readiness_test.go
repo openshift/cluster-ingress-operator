@@ -10,7 +10,6 @@ import (
 	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
-	"github.com/openshift/api/features"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	"github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	appsv1 "k8s.io/api/apps/v1"
@@ -40,13 +39,7 @@ func TestHostedClusterCustomRouterReadiness(t *testing.T) {
 	name := types.NamespacedName{Namespace: operatorNamespace, Name: names.SimpleNameGenerator.GenerateName("readiness-")}
 	ic := newPrivateController(name, name.Name+".router.test")
 	ic.Spec.NodePlacement = &operatorv1.NodePlacement{NodeSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"ingress-e2e-readiness": name.Name}}}
-	dynamic, err := isFeatureGateEnabled(features.FeatureGateIngressControllerDynamicConfigurationManager)
-	if err != nil {
-		t.Fatalf("failed to check dynamic configuration feature gate: %v", err)
-	}
-	if dynamic {
-		ic.Spec.TuningOptions.ConfigurationManagement = operatorv1.IngressControllerConfigurationManagementDynamic
-	}
+	ic.Spec.TuningOptions.ConfigurationManagement = operatorv1.IngressControllerConfigurationManagementDynamic
 	if err := createWithRetryOnError(t, ctx, ic, DefaultRetryTimeout); err != nil {
 		t.Fatalf("failed to create custom ingresscontroller: %v", err)
 	}
@@ -61,7 +54,7 @@ func TestHostedClusterCustomRouterReadiness(t *testing.T) {
 	// Observe several reconciliations rather than accepting a transient false
 	// condition before an incorrect startup exception is applied.
 	observeUntil := time.Now().Add(20 * time.Second)
-	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
 		actual := &operatorv1.IngressController{}
 		if err := kclient.Get(ctx, name, actual); err != nil {
 			return false, err
