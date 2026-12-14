@@ -558,7 +558,7 @@ func Test_computeIngressDegradedCondition(t *testing.T) {
 	}
 }
 
-func Test_shouldWaitForNodes(t *testing.T) {
+func Test_evaluateNodeWait(t *testing.T) {
 	deployment := &appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
@@ -589,6 +589,7 @@ func Test_shouldWaitForNodes(t *testing.T) {
 		ic                   *operatorv1.IngressController
 		nodes                *corev1.NodeList
 		expect               bool
+		expectWasWaiting     bool
 	}{
 		{
 			name:                 "external topology with no status waits for nodes",
@@ -631,8 +632,9 @@ func Test_shouldWaitForNodes(t *testing.T) {
 			ic: &operatorv1.IngressController{Status: operatorv1.IngressControllerStatus{Conditions: []operatorv1.OperatorCondition{{
 				Type: operatorv1.IngressControllerAvailableConditionType, Status: operatorv1.ConditionFalse, Reason: ReasonAwaitingNodes,
 			}}}},
-			nodes:  &corev1.NodeList{},
-			expect: true,
+			nodes:            &corev1.NodeList{},
+			expect:           true,
+			expectWasWaiting: true,
 		},
 		{
 			name:                 "startup marker continues waiting when node list is unavailable",
@@ -640,8 +642,9 @@ func Test_shouldWaitForNodes(t *testing.T) {
 			ic: &operatorv1.IngressController{Status: operatorv1.IngressControllerStatus{Conditions: []operatorv1.OperatorCondition{{
 				Type: operatorv1.IngressControllerAvailableConditionType, Status: operatorv1.ConditionFalse, Reason: ReasonAwaitingNodes,
 			}}}},
-			nodes:  nil,
-			expect: true,
+			nodes:            nil,
+			expect:           true,
+			expectWasWaiting: true,
 		},
 		{
 			name:                 "unknown node list does not suppress a previously initialized ingress",
@@ -674,8 +677,12 @@ func Test_shouldWaitForNodes(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if actual := shouldWaitForNodes(test.ic, deployment, test.controlPlaneTopology, test.nodes); actual != test.expect {
-				t.Errorf("expected shouldWaitForNodes=%t, got %t", test.expect, actual)
+			waiting, wasWaiting := evaluateNodeWait(test.ic, deployment, test.controlPlaneTopology, test.nodes)
+			if waiting != test.expect {
+				t.Errorf("expected evaluateNodeWait waiting=%t, got %t", test.expect, waiting)
+			}
+			if wasWaiting != test.expectWasWaiting {
+				t.Errorf("expected evaluateNodeWait wasWaiting=%t, got %t", test.expectWasWaiting, wasWaiting)
 			}
 		})
 	}
@@ -693,7 +700,7 @@ func Test_resetIngressStartupConditionTransitionTimes(t *testing.T) {
 	ic := &operatorv1.IngressController{Status: operatorv1.IngressControllerStatus{Conditions: []operatorv1.OperatorCondition{{
 		Type: operatorv1.IngressControllerAvailableConditionType, Status: operatorv1.ConditionFalse, Reason: ReasonAwaitingNodes,
 	}}}}
-	if !shouldWaitForNodes(ic, deployment, configv1.ExternalTopologyMode, &corev1.NodeList{}) {
+	if waiting, _ := evaluateNodeWait(ic, deployment, configv1.ExternalTopologyMode, &corev1.NodeList{}); !waiting {
 		t.Fatal("expected the ingress controller to wait while no node exists")
 	}
 	fakeClock.Step(2 * time.Minute)
@@ -701,8 +708,12 @@ func Test_resetIngressStartupConditionTransitionTimes(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"node-role.kubernetes.io/worker": ""}},
 		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 	}
-	if shouldWaitForNodes(ic, deployment, configv1.ExternalTopologyMode, &corev1.NodeList{Items: []corev1.Node{readyNode}}) {
+	waiting, wasWaiting := evaluateNodeWait(ic, deployment, configv1.ExternalTopologyMode, &corev1.NodeList{Items: []corev1.Node{readyNode}})
+	if waiting {
 		t.Fatal("expected the ingress controller to stop waiting when a ready node appears")
+	}
+	if !wasWaiting {
+		t.Fatal("expected the previous status to record the startup wait so the grace timers reset")
 	}
 
 	conditions := []operatorv1.OperatorCondition{
