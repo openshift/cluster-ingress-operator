@@ -1,6 +1,9 @@
 # cluster-ingress-operator OTE Test Extension — Ingress QE Tests
 
-The QE package carries 44 test cases migrated from openshift-tests-private:
+The QE package carries 47 test cases migrated from openshift-tests-private.
+The Gateway API QE migration adds the three `gatewayapicontroller.go` cases.
+The other 44 cases, including the TLS cases in `tls.go`, already existed on
+`main` before that migration:
 
 * 14 IngressController lifecycle, router deployment, routing, and certificate
   cases in `ingress_operator.go`.
@@ -20,15 +23,19 @@ The QE package carries 44 test cases migrated from openshift-tests-private:
   `openshift-tests-private/test/extended/router/tuning.go`. OCP-43112 is
   intentionally omitted; because the omitted source spec also carried
   OCP-43111, that case is omitted with it.
+* 3 Gateway API RBAC, usage-metric, and HPA cases in
+  `gatewayapicontroller.go`, migrated from
+  `openshift-tests-private/test/extended/router/gatewayapi.go`.
 
-These files follow the same structure: a single component describe block, one
-`g.It` per case, numbered `g.By` steps, a test-owned namespace and fixtures,
+These files share a component describe block, one `g.It` per case,
+numbered `g.By` steps, test-owned fixtures (and namespaces where needed),
 and cleanup through `defer`. `ingress_operator.go` uses
 `Network_Edge Component_Ingress-Operator`, `ingress.go` uses
 `Network_Edge Component_Ingress`, `cloud_load_balancer.go` uses
 `Network_Edge Component_Route-CLB`, `tls.go` uses
-`Network_Edge Component_Route-TLS`, and `tuning.go` uses
-`Network_Edge Component_Route-Tuning`. They are registered
+`Network_Edge Component_Route-TLS`, `tuning.go` uses
+`Network_Edge Component_Route-Tuning`, and `gatewayapicontroller.go` uses
+`Network_Edge Component_GatewayAPI`. They are registered
 together through the `ingress-operator/*` suites; there is no separate router
 suite family.
 
@@ -41,6 +48,7 @@ suite family.
 | `cloud_load_balancer.go` | 5 | Default endpoint publishing and AWS/Azure load-balancer configuration tests |
 | `tls.go` | 3 | IngressController TLS security profiles and post-quantum curve settings |
 | `tuning.go` | 9 | HAProxy tuningOptions configuration and validation tests |
+| `gatewayapicontroller.go` | 3 | Gateway API RBAC, usage metrics, and HPA coverage |
 
 ## Test naming and registration
 
@@ -67,15 +75,15 @@ against the QE-approved Level0 plan before promotion.
 
 ## Test Suites
 
-All 44 `[OTP]` cases are selected by the existing `ingress-operator/*` suites:
+All 47 `[OTP]` cases are selected by the existing `ingress-operator/*` suites:
 
 | Suite | Cases before environment filtering | Conformance parent |
 |-------|------------------------------------|--------------------|
-| `ingress-operator/conformance/parallel` | 36 | `openshift/conformance/parallel` |
-| `ingress-operator/conformance/serial` | 4: OCP-56772, OCP-62530, OCP-57370, OCP-85280 | `openshift/conformance/serial` |
+| `ingress-operator/conformance/parallel` | 38 | `openshift/conformance/parallel` |
+| `ingress-operator/conformance/serial` | 5: OCP-56772, OCP-62530, OCP-57370, OCP-85280, OCP-86110 | `openshift/conformance/serial` |
 | `ingress-operator/disruptive` | 4: OCP-75907, OCP-75908, OCP-75909, OCP-56228 | None |
-| `ingress-operator/non-disruptive` | 40 | None |
-| `ingress-operator/all` | 44 (`--max-concurrency=1`) | None |
+| `ingress-operator/non-disruptive` | 43 | None |
+| `ingress-operator/all` | 47 (`--max-concurrency=1`) | None |
 
 The disruptive cases have no conformance parent and require explicit
 selection. 56228 deletes the default router service, and 75907, 75908, and
@@ -97,10 +105,10 @@ selector there when a new case is platform-limited.
 
 | Restriction | Applied cases |
 |-------------|---------------|
-| Require `config.openshift.io` API group, excluding MicroShift | All 44 |
+| Require `config.openshift.io` API group, excluding MicroShift | All 47 |
 | Exclude hosted-cluster topology `External` | OCP-22633, OCP-25702, OCP-43284, OCP-50842, OCP-51429, OCP-51437, OCP-51980, OCP-57370, OCP-63832, OCP-64611, OCP-88875, OCP-40747, OCP-41110, OCP-43105, OCP-43113, OCP-50662, OCP-50926, OCP-52837, OCP-53605, OCP-55367, OCP-72126, OCP-75440, OCP-75499, OCP-75907, OCP-75908, OCP-75909, OCP-86153 |
 | Exclude `externalConnectivity == "Disconnected"` | OCP-63832 |
-| Require the `ImageRegistry` capability | OCP-22636, OCP-22637, OCP-33960, OCP-41109, OCP-51148, OCP-51429, OCP-51437, OCP-57089, OCP-50842, OCP-51980, OCP-60012, OCP-60013, OCP-85280, OCP-85950 |
+| Require the `ImageRegistry` capability | OCP-22636, OCP-22637, OCP-33960, OCP-41109, OCP-51148, OCP-51429, OCP-51437, OCP-57089, OCP-50842, OCP-51980, OCP-60012, OCP-60013, OCP-85280, OCP-85950, OCP-81976 |
 | Require platform `azure` | OCP-57089, OCP-72126 |
 | Exclude IPv6 network stack | OCP-72126 |
 | Require platform `aws` | OCP-52837, OCP-75440, OCP-75499 |
@@ -109,9 +117,11 @@ selector there when a new case is platform-limited.
 The web server fixtures pull
 `image-registry.openshift-image-registry.svc:5000/openshift/tools:latest`, so
 the tests work on disconnected clusters when the `ImageRegistry` capability is
-available. No case is excluded solely because of external connectivity. The
-tests that create the web server are gated on `ImageRegistry` because that
-capability serves the payload tools image.
+available. These image pulls do not require external connectivity;
+OCP-63832 is separately excluded on disconnected clusters because it checks
+external load-balancer reachability. The tests that create the web server
+are gated on `ImageRegistry` because that capability serves the payload tools
+image.
 
 MicroShift is gated on the API group, not on the platform. Excluding
 `platform=none` looks like the obvious way to skip it and is wrong: origin sets
@@ -128,7 +138,12 @@ platforms, OCP-56228 skips when `openshift-ingress/router-default` is absent
 (for example on a hosted control plane), OCP-57370 skips when the console
 namespace is absent, OCP-63832 and OCP-64611 skip on non-AWS platforms,
 OCP-64611 also skips when the cluster is not a shared-VPC install, and
-OCP-75908 skips when HTTP/2 is not enabled.
+OCP-75908 skips when HTTP/2 is not enabled. OCP-81976, OCP-86110, and
+OCP-88574 require `aws`, `azure`, `gcp`, `ibmcloud`, or `powervs`. These three
+Gateway API cases do not skip private clusters or HyperShift guest clusters,
+and do not read the default HAProxy IngressController to determine support.
+OCP-81976 still requires the `ImageRegistry` capability for its backend pod.
+The per-lane counts reflect environment selectors, before runtime guards run.
 
 ### Web server fixture reliability
 
@@ -153,18 +168,19 @@ clean.
 ### Per-lane membership
 
 These counts assume the `ImageRegistry` capability is present and no tests are
-filtered by name.
+filtered by name. Runtime guards may skip additional cases after selection.
 
 | Lane | `ingress-operator/all` |
 |------|------------------------|
-| Azure | 36 |
-| AWS | 37 |
-| bare metal IPI (`platform=baremetal`) | 33 |
-| assisted bare metal (`platform=none`) | 34 |
-| vSphere | 33 |
-| disconnected | 36 |
-| HyperShift guest, AWS (`topology=External`, `platform=aws`) | 16 |
-| HyperShift guest, Azure (`topology=External`, `platform=azure`) | 17 |
+| Azure | 44 |
+| AWS | 45 |
+| bare metal IPI (`platform=baremetal`) | 41 |
+| assisted bare metal (`platform=none`) | 42 |
+| vSphere | 41 |
+| disconnected, Azure (`platform=azure`) | 43 |
+| disconnected, AWS (`platform=aws`) | 44 |
+| HyperShift guest, AWS (`topology=External`, `platform=aws`) | 19 |
+| HyperShift guest, Azure (`topology=External`, `platform=azure`) | 20 |
 | MicroShift (no `--api-group`) | 0 |
 
 ## Build, list, and run
@@ -297,8 +313,9 @@ running the named command directly on a hosted cluster, omit those two specs.
   an AWS NLB. It uses the `auto-delete-load-balancer` annotation to replace the
   Service.
 * OCP-75499 allocates two sets of AWS Elastic IPs, assigns each set in turn to
-  an NLB, and releases the addresses during cleanup. The number of Elastic IPs
-  matches the number of discovered public subnets.
+  an NLB, and releases the addresses during cleanup. Each set uses one EIP per
+  selected subnet, capped at two subnets and reduced to one if required by
+  the available account quota.
 
 ### Run only `tuning.go` cases
 
@@ -333,6 +350,51 @@ running the named command directly on a hosted cluster, omit those two specs.
   substring assertion that would also match `maxconn 50000`.
 * Every tuning case creates a NodePort IngressController, so the file has no
   additional platform selector.
+
+### Run only `gatewayapicontroller.go` cases
+
+```bash
+# Run the three Gateway API QE cases by name, one at a time.
+./bin/cluster-ingress-operator-tests-ext run-test \
+  -n "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Ensure that RBAC works correctly for gatewayAPI resources for unprivileged users [Suite:openshift/conformance/parallel]" \
+  -n "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI View metrics showing who is using Gateway API [Serial] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Verify HorizontalPodAutoscaler is configured correctly for Gateway API based on infrastructure topology [Suite:openshift/conformance/parallel]" \
+  --max-concurrency=1
+```
+
+The metric case is serial; the command therefore runs all three cases with
+`--max-concurrency=1`. The shared `BeforeEach` skips platforms other than
+`aws`, `azure`, `gcp`, `ibmcloud`, and `powervs`. Private clusters and
+HyperShift guest clusters (`topology=External`) are enabled.
+
+Named selection bypasses environment selectors. Omit OCP-81976 when the
+`ImageRegistry` capability is unavailable; the metric and HPA cases do not
+require that capability.
+
+## Gateway API case notes
+
+* OCP-81976 checks Gateway creation denials and HTTPRoute listener selection.
+  The route hostname is derived from the route name. Unexpected Gateway
+  creation fails the test after registering cleanup with the admin client.
+  Namespace deletion failures and cleanup timeouts also fail the test.
+  HTTPRoute lookup failures, including NotFound, fail immediately instead
+  of being retried until the condition timeout expires.
+* OCP-86110 queries cluster Prometheus through a running, ready,
+  non-terminating pod in `openshift-monitoring`. Discovery fails explicitly
+  if no suitable pod exists; it does not assume `prometheus-k8s-0` exists.
+* OCP-88574 checks the Gateway HPA and its GatewayClass defaults ConfigMap
+  against infrastructure topology: minimum replicas 1 for `SingleReplica`
+  and 2 otherwise, maximum replicas 10, and an available `apps/v1` Deployment
+  scale target with the same Gateway-derived name as the HPA.
+
+### Gateway API usage metric
+
+OCP-86110 stays in the serial suite to reduce churn while the usage recording
+rule converges. It compares the metric with the current number of programmed
+Gateways across all namespaces whose accepted GatewayClass uses the OpenShift
+controller. It does not require exclusive cluster access or delete unrelated
+Gateways. Each poll recounts before and after querying Prometheus and retries
+if the count changes or the recording rule has not caught up yet.
 
 ## Registration metadata and validation
 
@@ -394,7 +456,7 @@ Either way, run `make update-metadata` afterwards and commit the result.
 
 ## Lifecycle
 
-All 39 cases are **informing**: they report results but do not fail a payload.
+All 47 cases are **informing**: they report results but do not fail a payload.
 The integration guide sets a 99% pass bar for the conformance suites and allows
 a ported test to inform while it earns that. Before promoting any case to
 blocking, confirm clean runs on MicroShift, metal IPv6 disconnected,
@@ -428,9 +490,11 @@ tests-extension/
 │   ├── README.md                           # Gateway API & LB security groups documentation
 │   └── qe/
 │       ├── ingress_operator.go             # 14 ingress operator test implementations
-│       ├── ingress.go                      # 11 Ingress-to-Route test implementations
+│       ├── ingress.go                      # 13 Ingress-to-Route test implementations
 │       ├── cloud_load_balancer.go          # 5 cloud load-balancer test implementations
+│       ├── tls.go                          # 3 TLS security-profile test implementations
 │       ├── tuning.go                       # 9 HAProxy tuningOptions test implementations
+│       ├── gatewayapicontroller.go         # 3 Gateway API QE test implementations
 │       └── README.md                       # This file
 ├── Makefile                                # Build targets
 ├── go.mod                                  # Dependencies

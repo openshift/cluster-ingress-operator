@@ -31,7 +31,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -49,6 +51,7 @@ import (
 	"k8s.io/utils/ptr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	crconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -3467,4 +3470,420 @@ func MakeTestCertificate(hosts ...string) ([]byte, []byte, error) {
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	return cert, privateKey, nil
+}
+
+// Gateway API helpers shared by the Gateway API QE cases in test/qe.
+
+const GatewayAPIControllerName = "openshift.io/gateway-controller/v1"
+
+var (
+	GatewayClassGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
+	GatewayGVR      = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+	HTTPRouteGVR    = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+)
+
+// SkipOnUnsupportedGatewayPlatform skips the Gateway API QE cases outside
+// their cloud-platform coverage. Private and HyperShift clusters are not excluded.
+func SkipOnUnsupportedGatewayPlatform(ctx context.Context, dc dynamic.Interface) {
+	platform, err := GetClusterPlatform(ctx, dc)
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to get the cluster platform")
+	switch platform {
+	case "aws", "azure", "gcp", "ibmcloud", "powervs":
+	default:
+		g.Skip(fmt.Sprintf("Gateway API cases require a cloud platform, got %q", platform))
+	}
+}
+
+// GetInfrastructureTopology returns status.infrastructureTopology from
+// infrastructure/cluster.
+func GetInfrastructureTopology(ctx context.Context, dc dynamic.Interface) (string, error) {
+	infra, err := dc.Resource(InfrastructureGVR).Get(ctx, "cluster", metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	topology, _, _ := unstructured.NestedString(infra.Object, "status", "infrastructureTopology")
+	return topology, nil
+}
+
+// NewGatewayClassObject builds a GatewayClass for the OpenShift controller.
+func NewGatewayClassObject(name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "GatewayClass",
+		"metadata":   map[string]any{"name": name},
+		"spec":       map[string]any{"controllerName": GatewayAPIControllerName},
+	}}
+}
+
+// CreateGatewayClass creates a GatewayClass and reports whether this call
+// created it. Callers must only delete classes they created: an existing class
+// may belong to another run.
+func CreateGatewayClass(ctx context.Context, dc dynamic.Interface, name string) (bool, error) {
+	_, err := dc.Resource(GatewayClassGVR).Create(ctx, NewGatewayClassObject(name), metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// DeleteGatewayClass deletes a GatewayClass, ignoring NotFound.
+func DeleteGatewayClass(ctx context.Context, dc dynamic.Interface, name string) {
+	err := dc.Resource(GatewayClassGVR).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		g.GinkgoWriter.Printf("failed to delete GatewayClass %s: %v\n", name, err)
+	}
+}
+
+// CreateGateway creates a Gateway with an HTTP listener whose allowedRoutes
+// selector matches namespaces labeled app=gwapi.
+func CreateGateway(ctx context.Context, dc dynamic.Interface, name, namespace, className, hostname string) error {
+	_, err := CreateGatewayWithClient(ctx, dc, name, namespace, className, hostname)
+	return err
+}
+
+// CreateGatewayWithClient creates a Gateway with the given client, so callers
+// can exercise RBAC with an impersonated client.
+func CreateGatewayWithClient(ctx context.Context, dc dynamic.Interface, name, namespace, className, hostname string) (*unstructured.Unstructured, error) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "Gateway",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"spec": map[string]any{
+			"gatewayClassName": className,
+			"listeners": []any{map[string]any{
+				"name":     "demo",
+				"hostname": hostname,
+				"port":     int64(80),
+				"protocol": "HTTP",
+				"allowedRoutes": map[string]any{
+					"namespaces": map[string]any{
+						"from":     "Selector",
+						"selector": map[string]any{"matchLabels": map[string]any{"app": "gwapi"}},
+					},
+				},
+			}},
+		},
+	}}
+	return dc.Resource(GatewayGVR).Namespace(namespace).Create(ctx, obj, metav1.CreateOptions{})
+}
+
+// DeleteGateway deletes a Gateway, ignoring NotFound.
+func DeleteGateway(ctx context.Context, dc dynamic.Interface, namespace, name string) {
+	err := dc.Resource(GatewayGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		g.GinkgoWriter.Printf("failed to delete Gateway %s/%s: %v\n", namespace, name, err)
+	}
+}
+
+// CreateHTTPRoute creates an HTTPRoute attached to parentName in
+// parentNamespace.
+func CreateHTTPRoute(ctx context.Context, dc dynamic.Interface, namespace, name, parentName, parentNamespace, hostname, backend string, port int64) error {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "HTTPRoute",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"spec": map[string]any{
+			"parentRefs": []any{map[string]any{"name": parentName, "namespace": parentNamespace}},
+			"hostnames":  []any{hostname},
+			"rules": []any{map[string]any{
+				"backendRefs": []any{map[string]any{"name": backend, "port": port}},
+			}},
+		},
+	}}
+	_, err := dc.Resource(HTTPRouteGVR).Namespace(namespace).Create(ctx, obj, metav1.CreateOptions{})
+	return err
+}
+
+// DeleteHTTPRoute deletes an HTTPRoute, ignoring NotFound.
+func DeleteHTTPRoute(ctx context.Context, dc dynamic.Interface, namespace, name string) {
+	err := dc.Resource(HTTPRouteGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		g.GinkgoWriter.Printf("failed to delete HTTPRoute %s/%s: %v\n", namespace, name, err)
+	}
+}
+
+// WaitForGatewayClassCondition waits until the GatewayClass condition of type
+// condType has the status specified by want (for example, Accepted=True).
+func WaitForGatewayClassCondition(ctx context.Context, dc dynamic.Interface, name, condType, want string, timeout time.Duration) error {
+	return wait.PollUntilContextTimeout(ctx, 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		obj, err := dc.Resource(GatewayClassGVR).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return HasConditionStatus(obj, condType, want)
+	})
+}
+
+// WaitForGatewayCondition waits until the Gateway condition of type condType
+// has the status specified by want (for example, Programmed=True).
+func WaitForGatewayCondition(ctx context.Context, dc dynamic.Interface, namespace, name, condType, want string, timeout time.Duration) error {
+	return wait.PollUntilContextTimeout(ctx, 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		obj, err := dc.Resource(GatewayGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return HasConditionStatus(obj, condType, want)
+	})
+}
+
+// HasConditionStatus reports whether the object has condType with the given status.
+func HasConditionStatus(obj *unstructured.Unstructured, condType, want string) (bool, error) {
+	var resource struct {
+		Status struct {
+			Conditions []metav1.Condition `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &resource); err != nil {
+		return false, fmt.Errorf("failed to decode conditions for %s %s/%s: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
+	}
+	return meta.IsStatusConditionPresentAndEqual(resource.Status.Conditions, condType, metav1.ConditionStatus(want)), nil
+}
+
+// WaitForHTTPRouteParentCondition waits for an HTTPRoute parent condition with
+// the given status and, when wantReason is non-empty, the given reason.
+func WaitForHTTPRouteParentCondition(ctx context.Context, dc dynamic.Interface, namespace, name, condType, wantStatus, wantReason string, timeout time.Duration) error {
+	return wait.PollUntilContextTimeout(ctx, 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		obj, err := dc.Resource(HTTPRouteGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, fmt.Errorf("failed to get HTTPRoute %s/%s while waiting for %s=%s: %w", namespace, name, condType, wantStatus, err)
+		}
+		parents, _, err := unstructured.NestedSlice(obj.Object, "status", "parents")
+		if err != nil {
+			return false, err
+		}
+		for _, parent := range parents {
+			entry, ok := parent.(map[string]any)
+			if !ok {
+				return false, fmt.Errorf("HTTPRoute parent %v has type %T, want map[string]any", parent, parent)
+			}
+			conditions, ok := entry["conditions"].([]any)
+			if !ok {
+				return false, fmt.Errorf("HTTPRoute parent conditions have type %T, want []any", entry["conditions"])
+			}
+			for _, condition := range conditions {
+				c, ok := condition.(map[string]any)
+				if !ok {
+					return false, fmt.Errorf("HTTPRoute condition %v has type %T, want map[string]any", condition, condition)
+				}
+				if c["type"] != condType || c["status"] != wantStatus {
+					continue
+				}
+				if wantReason == "" || c["reason"] == wantReason {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	})
+}
+
+// CreateNamespaceAdminServiceAccount creates a ServiceAccount and binds the
+// admin ClusterRole in the namespace, modeling a privileged namespace user
+// without cluster-administrator permissions.
+func CreateNamespaceAdminServiceAccount(ctx context.Context, kc kubernetes.Interface, namespace, name string) {
+	_, err := kc.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+	}, metav1.CreateOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create ServiceAccount %s/%s", namespace, name)
+	_, err = kc.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name + "-admin", Namespace: namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "admin"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: namespace}},
+	}, metav1.CreateOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to bind admin to ServiceAccount %s/%s", namespace, name)
+}
+
+// NewImpersonatingDynamicClient returns a dynamic client that impersonates user.
+func NewImpersonatingDynamicClient(base *rest.Config, user string) dynamic.Interface {
+	cfg := rest.CopyConfig(base)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	client, err := dynamic.NewForConfig(cfg)
+	o.Expect(err).NotTo(o.HaveOccurred(), "failed to create impersonating client")
+	return client
+}
+
+// FindPrometheusPod returns the name of a running, ready cluster Prometheus pod
+// in openshift-monitoring, or an error if none is available. Terminating pods and
+// other Prometheus instances are not suitable for querying cluster metrics.
+func FindPrometheusPod(ctx context.Context, kc kubernetes.Interface) (string, error) {
+	pods, err := kc.CoreV1().Pods("openshift-monitoring").List(ctx, metav1.ListOptions{
+		LabelSelector: "app.kubernetes.io/name=prometheus,prometheus=k8s",
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to list cluster Prometheus pods: %w", err)
+	}
+	for _, pod := range pods.Items {
+		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+				return pod.Name, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no running, ready cluster Prometheus pod found in openshift-monitoring")
+}
+
+// ExpectGatewayHPA asserts that the Gateway HPA has the expected sizing and
+// targets its own Available Deployment.
+func ExpectGatewayHPA(ctx context.Context, kc kubernetes.Interface, namespace, name string, minReplicas int32) {
+	o.Expect(wait.PollUntilContextTimeout(ctx, 5*time.Second, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		hpa, err := kc.AutoscalingV2().HorizontalPodAutoscalers(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if hpa.Spec.MinReplicas == nil || *hpa.Spec.MinReplicas != minReplicas {
+			return false, nil
+		}
+		if hpa.Spec.MaxReplicas != 10 || hpa.Spec.ScaleTargetRef.Name != name {
+			return false, nil
+		}
+		// Only an apps/v1 Deployment is a valid target here; a StatefulSet
+		// target must not pass because a same-named Deployment is available.
+		if hpa.Spec.ScaleTargetRef.APIVersion != "apps/v1" || hpa.Spec.ScaleTargetRef.Kind != "Deployment" {
+			return false, nil
+		}
+		deploy, err := kc.AppsV1().Deployments(namespace).Get(ctx, hpa.Spec.ScaleTargetRef.Name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		for _, condition := range deploy.Status.Conditions {
+			if condition.Type == "Available" && condition.Status == "True" {
+				return true, nil
+			}
+		}
+		return false, nil
+	})).To(o.Succeed(), "HPA %s/%s did not converge", namespace, name)
+}
+
+// PrometheusSampleHasValue reports whether a Prometheus query response has a
+// sample whose labels include every entry in labels and whose value equals
+// wantValue. It lets callers assert a label and a value on the same sample
+// instead of accepting them from unrelated series.
+func PrometheusSampleHasValue(body string, labels map[string]string, wantValue string) bool {
+	var response struct {
+		Status string `json:"status"`
+		Data   struct {
+			Result []struct {
+				Metric map[string]string `json:"metric"`
+				Value  []any             `json:"value"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &response); err != nil || response.Status != "success" {
+		return false
+	}
+	for _, sample := range response.Data.Result {
+		matches := true
+		for key, wantLabel := range labels {
+			if sample.Metric[key] != wantLabel {
+				matches = false
+				break
+			}
+		}
+		if !matches || len(sample.Value) < 2 {
+			continue
+		}
+		if fmt.Sprint(sample.Value[1]) == wantValue {
+			return true
+		}
+	}
+	return false
+}
+
+// CountProgrammedOpenShiftGateways counts Gateways across all namespaces whose
+// Programmed condition is True and whose GatewayClass is Accepted=True and uses
+// the OpenShift controller. These are the filters used by the recording rule
+// openshift:gateway_api_usage:count for gateway_class_type="openshift".
+func CountProgrammedOpenShiftGateways(ctx context.Context, dc dynamic.Interface) (int, error) {
+	// The shipped GatewayClass CRD does not declare spec.controllerName in
+	// selectableFields, so the API server cannot filter this list by controller.
+	classes, err := dc.Resource(GatewayClassGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("failed to list GatewayClasses: %w", err)
+	}
+	openShiftClasses := map[string]struct{}{}
+	for i := range classes.Items {
+		class := &classes.Items[i]
+		controller, _, err := unstructured.NestedString(class.Object, "spec", "controllerName")
+		if err != nil {
+			return 0, err
+		}
+		if controller != GatewayAPIControllerName {
+			continue
+		}
+		accepted, err := HasConditionStatus(class, "Accepted", "True")
+		if err != nil {
+			return 0, err
+		}
+		if accepted {
+			openShiftClasses[class.GetName()] = struct{}{}
+		}
+	}
+	if len(openShiftClasses) == 0 {
+		return 0, nil
+	}
+
+	gateways, err := dc.Resource(GatewayGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("failed to list Gateways: %w", err)
+	}
+	count := 0
+	for i := range gateways.Items {
+		gateway := &gateways.Items[i]
+		className, _, err := unstructured.NestedString(gateway.Object, "spec", "gatewayClassName")
+		if err != nil {
+			return 0, err
+		}
+		if _, ok := openShiftClasses[className]; !ok {
+			continue
+		}
+		programmed, err := HasConditionStatus(gateway, "Programmed", "True")
+		if err != nil {
+			return 0, err
+		}
+		if programmed {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// GatewayClassHPAConfig decodes the horizontalPodAutoscaler value rendered by
+// Sail into a GatewayClass defaults ConfigMap and returns the exact replica
+// counts. Substring checks would accept values such as minReplicas 20 or
+// maxReplicas 100 when 2 and 10 are expected.
+func GatewayClassHPAConfig(raw string) (int32, int32, error) {
+	var config struct {
+		Spec struct {
+			MinReplicas *int32 `yaml:"minReplicas"`
+			MaxReplicas *int32 `yaml:"maxReplicas"`
+		} `yaml:"spec"`
+	}
+	if strings.TrimSpace(raw) == "" {
+		return 0, 0, fmt.Errorf("horizontalPodAutoscaler is empty")
+	}
+	if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+		return 0, 0, fmt.Errorf("failed to decode horizontalPodAutoscaler: %w", err)
+	}
+	if config.Spec.MinReplicas == nil || config.Spec.MaxReplicas == nil {
+		return 0, 0, fmt.Errorf("horizontalPodAutoscaler is missing minReplicas or maxReplicas")
+	}
+	return *config.Spec.MinReplicas, *config.Spec.MaxReplicas, nil
 }

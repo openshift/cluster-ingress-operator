@@ -88,6 +88,7 @@ var internalRegistryRequired = []string{
 	"OCP-85950",
 	"OCP-50842",
 	"OCP-51980",
+	"OCP-81976",
 }
 
 // azureOnly lists the specs that exercise Azure load balancer behaviour.
