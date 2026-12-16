@@ -60,10 +60,10 @@ fi
 git apply "${SCRIPT_DIR}/gateway-api-conformance-tls-failure-retry.patch"
 echo "Applied gateway-api TLS failure-retry patch"
 
-# patch echoSendOnce function to retry connections due to AWS DNS propagation
-# being slower since it does not use IPs. Also update the TCPRouteMultipleRoutesAttachment
-# and TCPRouteWeightedRouting tests to reflect the function change by making the timeouts
-# longer to wait for DNS on AWS to be ready
+# introduce a new resolve DNS hostname to IP address function to retry connections due to 
+# AWS DNS propagation being slower in resolving. Also update the TCPRouteMultipleRoutesAttachment
+# and TCPRouteWeightedRouting tests to utilize the new function by resolving the hostname then doing 
+#the request. 
 git apply "${SCRIPT_DIR}/gatewayapi-conformance-tcp-retry.patch"
 echo "Applied the gatewayapi TCPRoute conformance patch"
 
