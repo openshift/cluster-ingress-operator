@@ -2220,26 +2220,16 @@ func TestTLSSecurityProfile(t *testing.T) {
 		t.Fatalf("ingresscontroller status has no security profile")
 	}
 	apiServerConfig := &configv1.APIServer{}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := kclient.Get(ctx, types.NamespacedName{Name: "cluster"}, apiServerConfig); err != nil {
+	if err := kclient.Get(t.Context(), types.NamespacedName{Name: "cluster"}, apiServerConfig); err != nil {
 		t.Fatalf("failed to get apiserver 'cluster': %v", err)
 	}
-	var expectedProfileSpec *configv1.TLSProfileSpec
-	switch p := apiServerConfig.Spec.TLSSecurityProfile; {
-	case p == nil || len(p.Type) == 0:
-		expectedProfileSpec = configv1.TLSProfiles[configv1.TLSProfileIntermediateType]
-	case p.Type == configv1.TLSProfileCustomType:
-		if p.Custom == nil {
-			t.Fatalf("apiserver 'cluster' specifies a Custom TLS security profile without a custom spec")
-		}
-		expectedProfileSpec = &p.Custom.TLSProfileSpec
-	default:
-		spec, ok := configv1.TLSProfiles[p.Type]
-		if !ok {
-			t.Fatalf("apiserver 'cluster' specifies TLS security profile type %q, which this test does not handle", p.Type)
-		}
-		expectedProfileSpec = spec
+	expectedProfileType := configv1.TLSProfileIntermediateType
+	if p := apiServerConfig.Spec.TLSSecurityProfile; p != nil && len(p.Type) != 0 {
+		expectedProfileType = p.Type
+	}
+	expectedProfileSpec, ok := configv1.TLSProfiles[expectedProfileType]
+	if !ok {
+		t.Fatalf("apiserver 'cluster' specifies TLS security profile type %q, which this test does not handle", expectedProfileType)
 	}
 
 	tlsGroupsEnabled, err := isFeatureGateEnabled(features.FeatureGateTLSGroupPreferences)
