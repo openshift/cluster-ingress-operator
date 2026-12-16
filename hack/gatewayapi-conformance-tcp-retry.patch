@@ -1,19 +1,70 @@
 diff --git a/conformance/tests/tcproute-multiple-routes-attachment.go b/conformance/tests/tcproute-multiple-routes-attachment.go
-index 0b58e57..0dc6d83 100644
+index 84baa5c6..6c3d34c2 100644
 --- a/conformance/tests/tcproute-multiple-routes-attachment.go
 +++ b/conformance/tests/tcproute-multiple-routes-attachment.go
-@@ -141,8 +141,10 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
- 			const olderBackendPrefix = "tcp-attach-backend-1-"
- 			const newerBackendPrefix = "tcp-attach-backend-2-"
+@@ -17,13 +17,15 @@ limitations under the License.
+ package tests
  
-+			resolvedAddr := tcp.ExpectResolvedAddress(t, suite.TimeoutConfig, gwAddr)
-+
- 			for i := range sampleCount {
--				pod, err := tcp.EchoSendOnce(t.Context(), gwAddr, perReqTimeout)
-+				pod, err := tcp.EchoSendOnce(t.Context(), resolvedAddr, perReqTimeout)
- 				require.NoErrorf(t, err, "TCP echo request %d/%d failed", i+1, sampleCount)
- 				require.Falsef(t, strings.HasPrefix(pod, newerBackendPrefix),
- 					"request %d/%d reached newer route backend %q; only the oldest route should be attached", i+1, sampleCount, pod)
+ import (
++       "context"
++       "fmt"
+        "strings"
+        "testing"
+        "time"
+ 
+-       "github.com/stretchr/testify/require"
+        metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+        "k8s.io/apimachinery/pkg/types"
++       "k8s.io/apimachinery/pkg/util/wait"
+        "k8s.io/utils/ptr"
+        "sigs.k8s.io/controller-runtime/pkg/client"
+ 
+@@ -31,6 +33,7 @@ import (
+        "sigs.k8s.io/gateway-api/conformance/utils/kubernetes"
+        confsuite "sigs.k8s.io/gateway-api/conformance/utils/suite"
+        "sigs.k8s.io/gateway-api/conformance/utils/tcp"
++       "sigs.k8s.io/gateway-api/conformance/utils/tlog"
+        "sigs.k8s.io/gateway-api/pkg/features"
+ )
+ 
+@@ -137,13 +140,30 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
+                        const olderBackendPrefix = "tcp-attach-backend-1-"
+                        const newerBackendPrefix = "tcp-attach-backend-2-"
+ 
+-                       for i := range sampleCount {
+-                               pod, err := tcp.EchoSendOnce(t.Context(), gwAddr, perReqTimeout)
+-                               require.NoErrorf(t, err, "TCP echo request %d/%d failed", i+1, sampleCount)
+-                               require.Falsef(t, strings.HasPrefix(pod, newerBackendPrefix),
+-                                       "request %d/%d reached newer route backend %q; only the oldest route should be attached", i+1, sampleCount, pod)
+-                               require.Truef(t, strings.HasPrefix(pod, olderBackendPrefix),
+-                                       "request %d/%d reached unexpected backend %q; expected pod from %q", i+1, sampleCount, pod, olderBackendPrefix)
++                       // Retry the whole sample batch, mirroring
++                       // UDPRouteMultipleRoutesAttachment: while a Gateway hostname is
++                       // served as NXDOMAIN from cluster DNS, every batch fails on its
++                       // first dial, and a later batch succeeds once the name resolves
++                       // trying up to the MaxTimeToConsistency value.
++                       pollErr := wait.PollUntilContextTimeout(t.Context(), time.Second, suite.TimeoutConfig.MaxTimeToConsistency, true,
++                               func(ctx context.Context) (bool, error) {
++                                       for i := range sampleCount {
++                                               pod, err := tcp.EchoSendOnce(ctx, gwAddr, perReqTimeout)
++                                               if err != nil {
++                                                       tlog.Logf(t, "TCP echo sample %d/%d failed, will retry: %v", i+1, sampleCount, err)
++                                                       return false, nil
++                                               }
++                                               if strings.HasPrefix(pod, newerBackendPrefix) {
++                                                       return false, fmt.Errorf("sample %d/%d reached newer route backend %q; only the oldest route should be attached", i+1, sampleCount, pod)
++                                               }
++                                               if !strings.HasPrefix(pod, olderBackendPrefix) {
++                                                       return false, fmt.Errorf("sample %d/%d reached unexpected backend %q; expected pod from %q", i+1, sampleCount, pod, olderBackendPrefix)
++                                               }
++                                       }
++                                       return true, nil
++                               })
++                       if pollErr != nil {
++                               t.Fatalf("TCP traffic verification failed: %v", pollErr)
+                        }
+                })
+        },
 diff --git a/conformance/tests/tcproute-weighted-routing.go b/conformance/tests/tcproute-weighted-routing.go
 index e037a28..9fd0794 100644
 --- a/conformance/tests/tcproute-weighted-routing.go
@@ -35,7 +86,7 @@ index e037a28..9fd0794 100644
  
  			for i := range weight.MaxTestRetries {
 diff --git a/conformance/utils/tcp/tcp.go b/conformance/utils/tcp/tcp.go
-index 6bc8c85..9a3e39a 100644
+index 6bc8c85..9053936 100644
 --- a/conformance/utils/tcp/tcp.go
 +++ b/conformance/utils/tcp/tcp.go
 @@ -24,6 +24,7 @@ import (
@@ -46,15 +97,20 @@ index 6bc8c85..9a3e39a 100644
  	"strings"
  	"testing"
  	"time"
-@@ -252,3 +253,47 @@ func ExpectAddressBeAvailable(t *testing.T, interval, timeout time.Duration, add
+@@ -252,3 +253,74 @@ func ExpectAddressBeAvailable(t *testing.T, interval, timeout time.Duration, add
  		})
  	require.NoError(t, err, "failed waiting for TCP connection to %s after %v", address, timeout)
  }
 +
-+// ExpectResolvedAddress waits for the host in address to resolve and returns
-+// the address with the resolved IP substituted for its hostname. Tests that
-+// open many connections can use it to avoid attributing DNS propagation to
-+// the Gateway data plane.
++// ExpectResolvedAddress waits for the host in address to resolve to an IP
++// address that accepts TCP connections and returns the address with that IP
++// substituted for its hostname. Tests that open many connections can use it to
++// avoid attributing DNS propagation to the Gateway data plane.
++//
++// A hostname may resolve to several addresses that do not all accept
++// connections at the same time, so the first reachable address is selected;
++// pinning an unreachable answer would otherwise hide a working one for every
++// subsequent request.
 +func ExpectResolvedAddress(t *testing.T, timeoutConfig config.TimeoutConfig, address string) string {
 +	t.Helper()
 +
@@ -78,19 +134,41 @@ index 6bc8c85..9a3e39a 100644
 +				return false, nil
 +			}
 +
-+			selectedIP := ips[0]
 +			for _, ip := range ips {
-+				if _, err := netip.ParseAddr(ip); err == nil {
-+					selectedIP = ip
-+					break
++				if _, err := netip.ParseAddr(ip); err != nil {
++					continue
 +				}
++				candidate := net.JoinHostPort(ip, port)
++				if err := dialAddress(ctx, candidate, timeoutConfig.RequestTimeout); err != nil {
++					tlog.Logf(t, "resolved address %s is not reachable; trying the next address: %v", candidate, err)
++					continue
++				}
++				resolvedAddress = candidate
++				tlog.Logf(t, "resolved %s to %s", address, resolvedAddress)
++				return true, nil
 +			}
 +
-+			resolvedAddress = net.JoinHostPort(selectedIP, port)
-+			tlog.Logf(t, "resolved %s to %s", address, resolvedAddress)
-+			return true, nil
++			tlog.Logf(t, "DNS lookup for %s returned no reachable address in %v; retrying", host, ips)
++			return false, nil
 +		})
-+	require.NoError(t, err, "failed waiting for DNS resolution of %s after %v", host, timeoutConfig.MaxTimeToConsistency)
++	require.NoError(t, err, "failed waiting for %s to resolve to a reachable address after %v", host, timeoutConfig.MaxTimeToConsistency)
 +
 +	return resolvedAddress
++}
++
++// dialAddress opens and immediately closes a TCP connection to address,
++// returning an error if no connection is established within timeout.
++func dialAddress(ctx context.Context, address string, timeout time.Duration) error {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(ctx, "tcp", address)
++	if err != nil {
++		return err
++	}
++	// The address is reachable once the connection is established; a failing
++	// close does not change that.
++	defer conn.Close()
++	return nil
 +}
