@@ -2195,9 +2195,11 @@ func TestNodePortServiceEndpointPublishingStrategy(t *testing.T) {
 }
 
 // TestTLSSecurityProfile creates an ingresscontroller with no explicit TLS
-// profile, then verifies that the operator sets the default "Intermediate" TLS
-// profile, then updates the ingresscontroller to use a custom TLS profile, and
-// then verifies that the operator reflects the custom profile in its status.
+// profile, then verifies that the operator sets the TLS profile inherited from
+// the cluster APIServer config (or the default "Intermediate" TLS profile if the
+// APIServer config does not specify one), then updates the ingresscontroller to
+// use a custom TLS profile, and then verifies that the operator reflects the
+// custom profile in its status.
 func TestTLSSecurityProfile(t *testing.T) {
 	t.Parallel()
 	name := types.NamespacedName{Namespace: operatorNamespace, Name: "testtlssecurityprofile"}
@@ -2217,7 +2219,18 @@ func TestTLSSecurityProfile(t *testing.T) {
 	if ic.Status.TLSProfile == nil {
 		t.Fatalf("ingresscontroller status has no security profile")
 	}
-	intermediateProfileSpec := configv1.TLSProfiles[configv1.TLSProfileIntermediateType]
+	apiServerConfig := &configv1.APIServer{}
+	if err := kclient.Get(t.Context(), types.NamespacedName{Name: "cluster"}, apiServerConfig); err != nil {
+		t.Fatalf("failed to get apiserver 'cluster': %v", err)
+	}
+	expectedProfileType := configv1.TLSProfileIntermediateType
+	if p := apiServerConfig.Spec.TLSSecurityProfile; p != nil && len(p.Type) != 0 {
+		expectedProfileType = p.Type
+	}
+	expectedProfileSpec, ok := configv1.TLSProfiles[expectedProfileType]
+	if !ok {
+		t.Fatalf("apiserver 'cluster' specifies TLS security profile type %q, which this test does not handle", expectedProfileType)
+	}
 
 	tlsGroupsEnabled, err := isFeatureGateEnabled(features.FeatureGateTLSGroupPreferences)
 	if err != nil {
@@ -2225,17 +2238,17 @@ func TestTLSSecurityProfile(t *testing.T) {
 	}
 
 	actualCiphers := append([]string{}, ic.Status.TLSProfile.Ciphers...)
-	expectedCiphers := append([]string{}, intermediateProfileSpec.Ciphers...)
+	expectedCiphers := append([]string{}, expectedProfileSpec.Ciphers...)
 	sort.Strings(actualCiphers)
 	sort.Strings(expectedCiphers)
 
-	if !cmp.Equal(actualCiphers, expectedCiphers) || !cmp.Equal(intermediateProfileSpec.MinTLSVersion, ic.Status.TLSProfile.MinTLSVersion) {
-		t.Fatalf("ingresscontroller status has unexpected security profile spec.\n%s", cmp.Diff(*intermediateProfileSpec, *ic.Status.TLSProfile))
+	if !cmp.Equal(actualCiphers, expectedCiphers) || !cmp.Equal(expectedProfileSpec.MinTLSVersion, ic.Status.TLSProfile.MinTLSVersion) {
+		t.Fatalf("ingresscontroller status has unexpected security profile spec.\n%s", cmp.Diff(*expectedProfileSpec, *ic.Status.TLSProfile))
 	}
 	if tlsGroupsEnabled {
-		assert.Equal(t, intermediateProfileSpec.Groups, ic.Status.TLSProfile.Groups,
+		assert.Equal(t, expectedProfileSpec.Groups, ic.Status.TLSProfile.Groups,
 			"ingresscontroller status has unexpected TLS groups: expected %v, got %v",
-			intermediateProfileSpec.Groups, ic.Status.TLSProfile.Groups)
+			expectedProfileSpec.Groups, ic.Status.TLSProfile.Groups)
 	}
 
 	customProfileSpec := configv1.TLSProfileSpec{
