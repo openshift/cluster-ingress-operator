@@ -213,13 +213,15 @@ func main() {
 }
 
 // retiredConformanceTitles lists the titles previously recorded in conformance
-// metadata for the three cases that moved to the explicit disruptive suite.
+// metadata for the three cases that moved to the explicit disruptive suite,
+// plus the canary gate-disabled spec that moved from Serial to Parallel.
 // They are fixed strings: deriving them from the current spec names would
 // change the obsolete entry whenever a description changes.
 var retiredConformanceTitles = []string{
 	"[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress Operator should not remain progressing after a clientca-configmap or service port change [Serial] [Suite:openshift/conformance/serial]",
 	"[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router http2 connection coalescing component routing should not be broken with single certificate [Serial] [Suite:openshift/conformance/serial]",
 	"[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress Operator should not remain progressing from repeated internal service or router deployment updates [Serial] [Suite:openshift/conformance/serial]",
+	"[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate disabled leave the canary daemonset unchanged [Serial] [Suite:openshift/conformance/serial]",
 }
 
 // buildSpecs runs the registration pipeline used by main: build the Ginkgo
@@ -233,11 +235,11 @@ func buildSpecs() (et.ExtensionTestSpecs, error) {
 
 	normalizeCodeLocations(specs)
 
-	// Ported specs land informing: routine failures stay non-fatal while they
-	// build up the reliability record the conformance suites require. See the
-	// promotion criteria in test/qe/README.md.
+	// Ported specs and new specs labeled informing land non-fatal: routine
+	// failures stay non-fatal while they build up the reliability record the
+	// conformance suites require. See the promotion criteria in test/qe/README.md.
 	specs.Walk(func(spec *et.ExtensionTestSpec) {
-		if strings.Contains(spec.Name, "[OTP]") {
+		if strings.Contains(spec.Name, "[OTP]") || spec.Labels.Has("informing") {
 			spec.Lifecycle = et.LifecycleInforming
 		}
 	})
