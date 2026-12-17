@@ -1178,12 +1178,12 @@ func desiredRouterDeployment(ci *operatorv1.IngressController, config *Config, i
 		}
 	} else {
 		// The default TLS supportedGroups (curves) include X25519MLKEM768,
-		// X25519, secp256r1 (P-256), secp384r1 (P-384), and secp521r1 (P-521).
+		// secp384r1 (P-384), and secp521r1 (P-521).  Classical-only X25519
+		// and secp256r1 (P-256) are deliberately not part of the default;
+		// 256-bit curves are only offered as part of a post-quantum hybrid.
 		// These use IANA names that HAProxy/OpenSSL accept directly.
 		tlsGroupList = []string{
 			string(configv1.TLSGroupX25519MLKEM768),
-			string(configv1.TLSGroupX25519),
-			string(configv1.TLSGroupSecP256r1),
 			string(configv1.TLSGroupSecP384r1),
 			string(configv1.TLSGroupSecP521r1),
 		}

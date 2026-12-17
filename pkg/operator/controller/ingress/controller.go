@@ -107,11 +107,12 @@ var (
 	// filtering empties the entire group list (e.g. an all-X25519 custom
 	// profile). It contains NIST P-curves and their ML-KEM hybrids, with
 	// hybrids first so PQ-capable peers negotiate ML-KEM. X25519-based groups
-	// are excluded — see nonFIPSGroups.
+	// are excluded — see nonFIPSGroups. Classical-only secp256r1 (P-256) is
+	// excluded as well: the only classical fallbacks are secp384r1 (P-384)
+	// and secp521r1 (P-521).
 	fipsApprovedTLSGroups = []string{
 		string(configv1.TLSGroupSecP256r1MLKEM768),
 		string(configv1.TLSGroupSecP384r1MLKEM1024),
-		string(configv1.TLSGroupSecP256r1),
 		string(configv1.TLSGroupSecP384r1),
 		string(configv1.TLSGroupSecP521r1),
 	}
