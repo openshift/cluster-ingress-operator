@@ -3537,6 +3537,46 @@ func DeleteGatewayClass(ctx context.Context, dc dynamic.Interface, name string) 
 	}
 }
 
+// newGatewayObject builds a Gateway with an HTTP listener whose allowedRoutes
+// selector matches namespaces labeled app=gwapi. When paramsConfigMap is
+// non-empty, it sets spec.infrastructure.parametersRef to that ConfigMap so the
+// Gateway provisioner overlays the referenced per-Gateway configuration onto the
+// generated resources.
+func newGatewayObject(name, namespace, className, hostname, paramsConfigMap string) *unstructured.Unstructured {
+	spec := map[string]any{
+		"gatewayClassName": className,
+		"listeners": []any{map[string]any{
+			"name":     "demo",
+			"hostname": hostname,
+			"port":     int64(80),
+			"protocol": "HTTP",
+			"allowedRoutes": map[string]any{
+				"namespaces": map[string]any{
+					"from":     "Selector",
+					"selector": map[string]any{"matchLabels": map[string]any{"app": "gwapi"}},
+				},
+			},
+		}},
+	}
+	if paramsConfigMap != "" {
+		spec["infrastructure"] = map[string]any{
+			"parametersRef": map[string]any{
+				// Core ConfigMap in the Gateway's own namespace; the Gateway
+				// provisioner (Istio) requires group "" and kind "ConfigMap".
+				"group": "",
+				"kind":  "ConfigMap",
+				"name":  paramsConfigMap,
+			},
+		}
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "Gateway",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"spec":       spec,
+	}}
+}
+
 // CreateGateway creates a Gateway with an HTTP listener whose allowedRoutes
 // selector matches namespaces labeled app=gwapi.
 func CreateGateway(ctx context.Context, dc dynamic.Interface, name, namespace, className, hostname string) error {
@@ -3547,27 +3587,51 @@ func CreateGateway(ctx context.Context, dc dynamic.Interface, name, namespace, c
 // CreateGatewayWithClient creates a Gateway with the given client, so callers
 // can exercise RBAC with an impersonated client.
 func CreateGatewayWithClient(ctx context.Context, dc dynamic.Interface, name, namespace, className, hostname string) (*unstructured.Unstructured, error) {
-	obj := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "gateway.networking.k8s.io/v1",
-		"kind":       "Gateway",
-		"metadata":   map[string]any{"name": name, "namespace": namespace},
-		"spec": map[string]any{
-			"gatewayClassName": className,
-			"listeners": []any{map[string]any{
-				"name":     "demo",
-				"hostname": hostname,
-				"port":     int64(80),
-				"protocol": "HTTP",
-				"allowedRoutes": map[string]any{
-					"namespaces": map[string]any{
-						"from":     "Selector",
-						"selector": map[string]any{"matchLabels": map[string]any{"app": "gwapi"}},
-					},
-				},
-			}},
+	return dc.Resource(GatewayGVR).Namespace(namespace).Create(ctx, newGatewayObject(name, namespace, className, hostname, ""), metav1.CreateOptions{})
+}
+
+// CreateGatewayWithParametersRef creates a Gateway whose
+// spec.infrastructure.parametersRef points at the named ConfigMap in the
+// Gateway's namespace. The ConfigMap must already exist, or the Gateway
+// provisioner rejects the Gateway; create it first (see
+// CreateGatewayManagementWorkloadParams).
+func CreateGatewayWithParametersRef(ctx context.Context, dc dynamic.Interface, name, namespace, className, hostname, paramsConfigMap string) error {
+	_, err := dc.Resource(GatewayGVR).Namespace(namespace).Create(ctx, newGatewayObject(name, namespace, className, hostname, paramsConfigMap), metav1.CreateOptions{})
+	return err
+}
+
+// gatewayManagementWorkloadDeploymentOverlay is the per-Gateway "deployment"
+// overlay that pins the generated Gateway Deployment's pod template as an
+// OpenShift management workload. The Gateway provisioner strategically merges
+// this onto the generated Deployment before it is created, so the pod template
+// carries the annotation from initial creation. The ConfigMap must contain only
+// supported overlay keys, so this sets the "deployment" key alone.
+const gatewayManagementWorkloadDeploymentOverlay = `spec:
+  template:
+    metadata:
+      annotations:
+        target.workload.openshift.io/management: '{"effect": "PreferredDuringScheduling"}'
+`
+
+// CreateGatewayManagementWorkloadParams creates a ConfigMap in namespace that a
+// Gateway can reference through spec.infrastructure.parametersRef to have its
+// generated Deployment's pod template annotated as an OpenShift management
+// workload. This keeps the generated Deployment compliant with the platform
+// workload-partitioning requirement without changing any operator defaults.
+func CreateGatewayManagementWorkloadParams(ctx context.Context, kc kubernetes.Interface, namespace, name string) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
 		},
-	}}
-	return dc.Resource(GatewayGVR).Namespace(namespace).Create(ctx, obj, metav1.CreateOptions{})
+		Data: map[string]string{
+			"deployment": gatewayManagementWorkloadDeploymentOverlay,
+		},
+	}
+	if _, err := kc.CoreV1().ConfigMaps(namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+		return fmt.Errorf("failed to create gateway parameters ConfigMap %s/%s: %w", namespace, name, err)
+	}
+	return nil
 }
 
 // DeleteGateway deletes a Gateway, ignoring NotFound.
@@ -3770,6 +3834,30 @@ func ExpectGatewayHPA(ctx context.Context, kc kubernetes.Interface, namespace, n
 		}
 		return false, nil
 	})).To(o.Succeed(), "HPA %s/%s did not converge", namespace, name)
+}
+
+// ExpectGatewayDeploymentManagementWorkload verifies that the Deployment the
+// Gateway provisioner generates for a Gateway (named "<gateway>-<class>" in the
+// operand namespace) carries the OpenShift management workload annotation on its
+// pod template. This confirms the per-Gateway parametersRef overlay propagated
+// to the generated Deployment, keeping it compliant with platform workload
+// partitioning.
+func ExpectGatewayDeploymentManagementWorkload(ctx context.Context, kc kubernetes.Interface, namespace, gatewayName, className string) {
+	const (
+		annotationKey   = "target.workload.openshift.io/management"
+		annotationValue = `{"effect": "PreferredDuringScheduling"}`
+	)
+	deploymentName := gatewayName + "-" + className
+	o.Expect(wait.PollUntilContextTimeout(ctx, 5*time.Second, LongTimeout, true, func(ctx context.Context) (bool, error) {
+		deploy, err := kc.AppsV1().Deployments(namespace).Get(ctx, deploymentName, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return deploy.Spec.Template.Annotations[annotationKey] == annotationValue, nil
+	})).To(o.Succeed(), "Deployment %s/%s pod template is missing annotation %s=%s", namespace, deploymentName, annotationKey, annotationValue)
 }
 
 // PrometheusSampleHasValue reports whether a Prometheus query response has a

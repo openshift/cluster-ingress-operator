@@ -300,7 +300,7 @@
     "codeLocations": [
       "test/qe/gatewayapicontroller.go:28",
       "test/qe/gatewayapicontroller.go:36",
-      "test/qe/gatewayapicontroller.go:122"
+      "test/qe/gatewayapicontroller.go:131"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
@@ -319,7 +319,7 @@
     "codeLocations": [
       "test/qe/gatewayapicontroller.go:28",
       "test/qe/gatewayapicontroller.go:36",
-      "test/qe/gatewayapicontroller.go:184"
+      "test/qe/gatewayapicontroller.go:201"
     ],
     "lifecycle": "informing",
     "environmentSelector": {
