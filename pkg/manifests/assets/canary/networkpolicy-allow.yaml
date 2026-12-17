@@ -2,13 +2,14 @@
 #  No egress
 #  Ingress to http on port 8888 and https on port 8443 (TCP)
 #
-# Intentionally omit the ingress "from" clause. Standard Kubernetes NetworkPolicy
-# cannot select hostNetwork sources. OpenShift SDN/OVN-Kubernetes map hostNetwork
-# traffic via policy-group.network.openshift.io/host-network, but other CNIs
-# (for example Calico and Cilium) do not. Omitting "from" allows TCP 8888/8443
-# from any source so canary checks work across supported CNIs. This is less
-# restrictive than ideal; revisit if upstream NetworkPolicy gains better
-# hostNetwork source selection.
+# Intentionally omit the spec.ingress[].from clause. Standard Kubernetes
+# NetworkPolicy cannot select hostNetwork sources. OpenShift SDN/OVN-Kubernetes
+# map hostNetwork traffic via policy-group.network.openshift.io/host-network,
+# but other CNIs (for example Calico and Cilium) do not. Omitting from allows
+# only TCP ports 8888 and 8443 from any source to canary pods so canary checks
+# work across supported CNIs; no other ports or traffic are opened by this
+# policy. This is less restrictive than ideal on those two ports; revisit if
+# upstream NetworkPolicy gains better hostNetwork source selection.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 # name, namespace, labels and annotations are set at runtime
