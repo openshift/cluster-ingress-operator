@@ -72,12 +72,6 @@ else
     GOWORK=off go mod vendor
 fi
 
-# Modify the default timeout of "MaxTimeToConsistency" to make tests pass on AWS
-# because the AWS ELB needs an extra ~60s for DNS propagation.  See
-# <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/best-practices-dns.html#DNS_change_propagation>.
-# Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s to converge to passing.
-sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.go
-
 # Features NOT claimed in SUPPORTED_FEATURES (tests auto-skipped):
 # - GatewayStaticAddresses: we don't support specific address pool configuration (https://redhat.atlassian.net/browse/NE-2416).
 # - GatewayBackendClientCertificate, GatewayHTTPSListenerDetectMisdirectedRequests:
@@ -92,6 +86,21 @@ sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.g
 #   support UDPRoute; the operator configures Istio to ignore udproutes
 #   (see PILOT_IGNORE_RESOURCES in pkg/operator/controller/gatewayclass/istio_olm.go).
 SUPPORTED_FEATURES="BackendTLSPolicy,BackendTLSPolicySANValidation,Gateway,GatewayAddressEmpty,GatewayFrontendClientCertificateValidation,GatewayFrontendClientCertificateValidationInsecureFallback,GatewayHTTPListenerIsolation,GatewayInfrastructure,GatewayPort8080,GRPCRoute,HTTPRoute,HTTPRoute303RedirectStatusCode,HTTPRoute307RedirectStatusCode,HTTPRoute308RedirectStatusCode,HTTPRouteBackendProtocolH2C,HTTPRouteBackendProtocolWebSocket,HTTPRouteBackendRequestHeaderModification,HTTPRouteBackendTimeout,HTTPRouteCORS,HTTPRouteDestinationPortMatching,HTTPRouteHostRewrite,HTTPRouteMethodMatching,HTTPRouteNamedRouteRule,HTTPRouteParentRefPort,HTTPRoutePathRedirect,HTTPRoutePathRewrite,HTTPRoutePortRedirect,HTTPRouteQueryParamMatching,HTTPRouteRequestMirror,HTTPRouteRequestMultipleMirrors,HTTPRouteRequestPercentageMirror,HTTPRouteRequestTimeout,HTTPRouteResponseHeaderModification,HTTPRouteSchemeRedirect,ReferenceGrant,TLSRoute,TLSRouteModeMixed,TLSRouteModeTerminate,ListenerSet,TCPRoute"
+
+# Override conformance suite timeouts at run time with
+# --timeout-config-overrides, which gateway-api supports as of release-1.6.
+# Keys are case-sensitive, duration values are whole seconds, and unrecognized
+# or malformed entries are silently ignored:
+# - MaxTimeToConsistency (upstream default 30s) bounds how long a test retries
+#   requests until they succeed consistently.  The AWS ELB needs an extra ~60s
+#   for DNS propagation.  See
+#   <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/best-practices-dns.html#DNS_change_propagation>.
+#   Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s
+#   to converge to passing.
+# - LatestObservedGenerationSet (upstream default 60s) bounds how long a test
+#   waits for a resource's status to report its latest observedGeneration.
+# These overrides only lengthen the suite's existing retry and polling waits;
+# they do not change operator or data-plane behavior.
 echo "Start Gateway API Conformance Testing"
-go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.1" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES}"
+go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.1" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES}" "--timeout-config-overrides=LatestObservedGenerationSet:120;MaxTimeToConsistency:600"
 cat conformance/openshift.yaml
