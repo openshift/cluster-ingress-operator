@@ -1,5 +1,5 @@
 diff --git a/conformance/tests/tcproute-multiple-routes-attachment.go b/conformance/tests/tcproute-multiple-routes-attachment.go
-index 84baa5c6..6c3d34c2 100644
+index 84baa5c6..04c31af8 100644
 --- a/conformance/tests/tcproute-multiple-routes-attachment.go
 +++ b/conformance/tests/tcproute-multiple-routes-attachment.go
 @@ -17,13 +17,15 @@ limitations under the License.
@@ -27,7 +27,7 @@ index 84baa5c6..6c3d34c2 100644
  	"sigs.k8s.io/gateway-api/pkg/features"
  )
  
-@@ -137,13 +140,30 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
+@@ -137,13 +140,29 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
  			const olderBackendPrefix = "tcp-attach-backend-1-"
  			const newerBackendPrefix = "tcp-attach-backend-2-"
  
@@ -39,10 +39,9 @@ index 84baa5c6..6c3d34c2 100644
 -				require.Truef(t, strings.HasPrefix(pod, olderBackendPrefix),
 -					"request %d/%d reached unexpected backend %q; expected pod from %q", i+1, sampleCount, pod, olderBackendPrefix)
 +			// Retry the whole sample batch, mirroring
-+			// UDPRouteMultipleRoutesAttachment: while a Gateway hostname is
-+			// served as NXDOMAIN from cluster DNS, every batch fails on its
-+			// first dial, and a later batch succeeds once the name resolves
-+			// trying up to the MaxTimeToConsistency value.
++			// UDPRouteMultipleRoutesAttachment: poll the connection
++			// attempts until a batch succeeds trying up to the
++			// MaxTimeToConsistency value.
 +			pollErr := wait.PollUntilContextTimeout(t.Context(), time.Second, suite.TimeoutConfig.MaxTimeToConsistency, true,
 +				func(ctx context.Context) (bool, error) {
 +					for i := range sampleCount {
@@ -66,17 +65,17 @@ index 84baa5c6..6c3d34c2 100644
  		})
  	},
 diff --git a/conformance/tests/tcproute-weighted-routing.go b/conformance/tests/tcproute-weighted-routing.go
-index e037a28..9fd0794 100644
+index 3b6a804a..346d95af 100644
 --- a/conformance/tests/tcproute-weighted-routing.go
 +++ b/conformance/tests/tcproute-weighted-routing.go
 @@ -60,11 +60,12 @@ var TCPRouteWeightedRouting = confsuite.ConformanceTest{
  				"tcp-backend-v3": 0.0,
  			}
  
--			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig.DefaultPollInterval, suite.TimeoutConfig.MaxTimeToConsistency, gwAddr)
+-			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig, gwAddr)
 -			tcp.ExpectEchoResponse(t, suite.TimeoutConfig, gwAddr)
 +			resolvedAddr := tcp.ExpectResolvedAddress(t, suite.TimeoutConfig, gwAddr)
-+			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig.DefaultPollInterval, suite.TimeoutConfig.MaxTimeToConsistency, resolvedAddr)
++			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig, resolvedAddr)
 +			tcp.ExpectEchoResponse(t, suite.TimeoutConfig, resolvedAddr)
  
  			sender := weight.NewFunctionBasedSender(func() (string, error) {
@@ -86,35 +85,22 @@ index e037a28..9fd0794 100644
  
  			for i := range weight.MaxTestRetries {
 diff --git a/conformance/utils/tcp/tcp.go b/conformance/utils/tcp/tcp.go
-index 6bc8c85..9053936 100644
+index 6df1517d..05fcbc25 100644
 --- a/conformance/utils/tcp/tcp.go
 +++ b/conformance/utils/tcp/tcp.go
-@@ -24,6 +24,7 @@ import (
- 	"encoding/json"
- 	"fmt"
- 	"net"
-+	"net/netip"
- 	"strings"
- 	"testing"
- 	"time"
-@@ -252,3 +253,74 @@ func ExpectAddressBeAvailable(t *testing.T, interval, timeout time.Duration, add
+@@ -258,3 +258,39 @@ func ExpectAddressBeAvailable(t *testing.T, timeoutConfig config.TimeoutConfig,
  		})
- 	require.NoError(t, err, "failed waiting for TCP connection to %s after %v", address, timeout)
+ 	require.NoError(t, err, "failed waiting for TCP connection to %s after %v", address, timeoutConfig.MaxTimeToConsistency)
  }
 +
-+// ExpectResolvedAddress waits for the host in address to resolve to an IP
-+// address that accepts TCP connections and returns the address with that IP
-+// substituted for its hostname. Tests that open many connections can use it to
-+// avoid attributing DNS propagation to the Gateway data plane.
-+//
-+// A hostname may resolve to several addresses that do not all accept
-+// connections at the same time, so the first reachable address is selected;
-+// pinning an unreachable answer would otherwise hide a working one for every
-+// subsequent request.
++// ExpectResolvedAddress waits for the host in address to resolve and returns
++// the address with the resolved IP substituted for its hostname. Tests that
++// open many connections can use it to avoid attributing DNS propagation to
++// the Gateway data plane.
 +func ExpectResolvedAddress(t *testing.T, timeoutConfig config.TimeoutConfig, address string) string {
 +	t.Helper()
 +
-+	host, port, err := net.SplitHostPort(address)
++	host, _, err := net.SplitHostPort(address)
 +	require.NoError(t, err, "invalid TCP address %q", address)
 +
 +	if net.ParseIP(host) != nil {
@@ -134,41 +120,11 @@ index 6bc8c85..9053936 100644
 +				return false, nil
 +			}
 +
-+			for _, ip := range ips {
-+				if _, err := netip.ParseAddr(ip); err != nil {
-+					continue
-+				}
-+				candidate := net.JoinHostPort(ip, port)
-+				if err := dialAddress(ctx, candidate, timeoutConfig.RequestTimeout); err != nil {
-+					tlog.Logf(t, "resolved address %s is not reachable; trying the next address: %v", candidate, err)
-+					continue
-+				}
-+				resolvedAddress = candidate
-+				tlog.Logf(t, "resolved %s to %s", address, resolvedAddress)
-+				return true, nil
-+			}
-+
-+			tlog.Logf(t, "DNS lookup for %s returned no reachable address in %v; retrying", host, ips)
-+			return false, nil
++			resolvedAddress = ips[0]
++			return true, nil
 +		})
 +	require.NoError(t, err, "failed waiting for %s to resolve to a reachable address after %v", host, timeoutConfig.MaxTimeToConsistency)
 +
 +	return resolvedAddress
-+}
 +
-+// dialAddress opens and immediately closes a TCP connection to address,
-+// returning an error if no connection is established within timeout.
-+func dialAddress(ctx context.Context, address string, timeout time.Duration) error {
-+	ctx, cancel := context.WithTimeout(ctx, timeout)
-+	defer cancel()
-+
-+	var dialer net.Dialer
-+	conn, err := dialer.DialContext(ctx, "tcp", address)
-+	if err != nil {
-+		return err
-+	}
-+	// The address is reachable once the connection is established; a failing
-+	// close does not change that.
-+	defer conn.Close()
-+	return nil
 +}
