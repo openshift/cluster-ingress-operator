@@ -60,6 +60,11 @@ fi
 git apply "${SCRIPT_DIR}/gateway-api-conformance-tls-failure-retry.patch"
 echo "Applied gateway-api TLS failure-retry patch"
 
+# Apply a patch to resolve DNS hostname to IP address before trying connections due to 
+# AWS DNS propagation delays.
+git apply "${SCRIPT_DIR}/gatewayapi-conformance-tcp-retry.patch"
+echo "Applied the gatewayapi TCPRoute conformance patch"
+
 echo "Go version: $(go version)"
 if [[ -f go.work ]]; then
     go work vendor
@@ -88,5 +93,5 @@ sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.g
 #   (see PILOT_IGNORE_RESOURCES in pkg/operator/controller/gatewayclass/istio_olm.go).
 SUPPORTED_FEATURES="BackendTLSPolicy,BackendTLSPolicySANValidation,Gateway,GatewayAddressEmpty,GatewayFrontendClientCertificateValidation,GatewayFrontendClientCertificateValidationInsecureFallback,GatewayHTTPListenerIsolation,GatewayInfrastructure,GatewayPort8080,GRPCRoute,HTTPRoute,HTTPRoute303RedirectStatusCode,HTTPRoute307RedirectStatusCode,HTTPRoute308RedirectStatusCode,HTTPRouteBackendProtocolH2C,HTTPRouteBackendProtocolWebSocket,HTTPRouteBackendRequestHeaderModification,HTTPRouteBackendTimeout,HTTPRouteCORS,HTTPRouteDestinationPortMatching,HTTPRouteHostRewrite,HTTPRouteMethodMatching,HTTPRouteNamedRouteRule,HTTPRouteParentRefPort,HTTPRoutePathRedirect,HTTPRoutePathRewrite,HTTPRoutePortRedirect,HTTPRouteQueryParamMatching,HTTPRouteRequestMirror,HTTPRouteRequestMultipleMirrors,HTTPRouteRequestPercentageMirror,HTTPRouteRequestTimeout,HTTPRouteResponseHeaderModification,HTTPRouteSchemeRedirect,ReferenceGrant,TLSRoute,TLSRouteModeMixed,TLSRouteModeTerminate,ListenerSet,TCPRoute"
 echo "Start Gateway API Conformance Testing"
-go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=TCPRouteMultipleRoutesAttachment,TCPRouteWeightedRouting" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.1" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES}"
+go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.1" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES}"
 cat conformance/openshift.yaml
