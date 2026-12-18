@@ -73,8 +73,8 @@ fi
 # Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s to converge to passing.
 sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.go
 
-# Supported and unsupported features for the conformance run.  Every Gateway
-# API feature used by a conformance test needs to appear in either list.
+# SUPPORTED_FEATURES selects which conformance tests run.  A feature in this
+# list does not mean that OpenShift supports it.
 SUPPORTED_FEATURES=(
     BackendTLSPolicy
     BackendTLSPolicySANValidation
@@ -119,8 +119,8 @@ SUPPORTED_FEATURES=(
 )
 SUPPORTED_FEATURES_CSV=$(IFS=,; echo "${SUPPORTED_FEATURES[*]}")
 
-# Features that the conformance run does not claim to support.  Tests for these
-# features are skipped.
+# UNSUPPORTED_FEATURES selects which conformance tests are skipped.  The
+# conformance run does not claim to support these features.
 UNSUPPORTED_FEATURES=(
     # We don't support specific address pool configuration
     # (https://redhat.atlassian.net/browse/NE-2416).
@@ -156,6 +156,12 @@ UNSUPPORTED_FEATURES=(
 )
 UNSUPPORTED_FEATURES_CSV=$(IFS=,; echo "${UNSUPPORTED_FEATURES[*]}")
 
+# OSSM version reported in the conformance report.
+OSSM_VERSION="3.5.1"
+
+# Conformance tests to skip, kept separate so changes are easy to compare.
+SKIPPED_TESTS="TCPRouteMultipleRoutesAttachment,TCPRouteWeightedRouting"
+
 # Fail if this gateway-api version knows a feature used by a conformance test
 # that is in neither list, or if a listed feature is unknown to it, instead of
 # silently skipping tests.
@@ -164,5 +170,5 @@ go run "${SCRIPT_DIR}/gatewayapi-conformance-features/main.go" \
     --unsupported="${UNSUPPORTED_FEATURES_CSV}"
 
 echo "Start Gateway API Conformance Testing"
-go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=TCPRouteMultipleRoutesAttachment,TCPRouteWeightedRouting" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=3.5.1" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES_CSV}"
+go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=${SKIPPED_TESTS}" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=${OSSM_VERSION}" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES_CSV}"
 cat conformance/openshift.yaml
