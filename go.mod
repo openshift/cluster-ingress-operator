@@ -230,3 +230,9 @@ replace github.com/imdario/mergo => github.com/imdario/mergo v0.3.5
 // Use OSSM release-3.3.8 branch (downstream fork of sail-operator).
 // Replace needed because the fork keeps upstream module name for compatibility.
 replace github.com/istio-ecosystem/sail-operator => github.com/openshift-service-mesh/sail-operator v0.0.0-20261006191828-d8e8ebc0e3e5
+
+// TEMPORARY: Use openshift/api#3248 (release-4.22 Ingress operator API v1
+// with the GatewayAPIManagementMode knob) until it merges.  Remove this
+// replace and bump github.com/openshift/api to the merged release-4.22
+// revision before merging.
+replace github.com/openshift/api => github.com/gcs278/api v0.0.0-20261218035045-f8fdeba8ebcd
