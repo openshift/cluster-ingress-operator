@@ -15,9 +15,13 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	"github.com/openshift/api/features"
 	iov1 "github.com/openshift/api/operatoringress/v1"
+	routev1client "github.com/openshift/client-go/route/clientset/versioned"
 	operatorclient "github.com/openshift/cluster-ingress-operator/pkg/operator/client"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	util "github.com/openshift/cluster-ingress-operator/pkg/util"
+	"github.com/openshift/library-go/test/library/metrics"
+	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	condutils "k8s.io/apimachinery/pkg/api/meta"
@@ -30,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/storage/names"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 
@@ -102,6 +107,16 @@ func TestGatewayAPI(t *testing.T) {
 		t.Fatalf("error checking without olm feature gate enabled status: %v", err)
 	}
 
+	gatewayAPIManagementModeFGEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
+	if err != nil {
+		t.Fatalf("error checking GatewayAPIManagementMode feature gate enabled status: %v", err)
+	}
+
+	ingressesAPIExists, err := crdExists(t, apiExtensionClient, "ingresses.operator.openshift.io")
+	if err != nil {
+		t.Fatalf("error verifying if ManagementMode CRD exists: %v", err)
+	}
+
 	// Defer the cleanup of the test gateway.
 	t.Cleanup(func() {
 		testGateway := gatewayapiv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: testGatewayName, Namespace: operatorcontroller.DefaultOperandNamespace}}
@@ -129,8 +144,17 @@ func TestGatewayAPI(t *testing.T) {
 	t.Run("testGatewayAPIInternalLoadBalancer", testGatewayAPIInternalLoadBalancer)
 	t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
 	t.Run("testGatewayAPIRBAC", testGatewayAPIRBAC)
-	t.Run("testOperatorDegradedCondition", testOperatorDegradedCondition)
+	if !gatewayAPIManagementModeFGEnabled {
+		t.Run("testOperatorDegradedCondition", testOperatorDegradedCondition)
+	}
 	t.Run("testGatewayOpenshiftConditions", testGatewayOpenshiftConditions)
+	if gatewayAPIManagementModeFGEnabled && ingressesAPIExists {
+		t.Run("testGatewayAPIManagementModeDefault", testGatewayAPIManagementModeDefault)
+		t.Run("testGatewayAPIManagementModeMetrics", testGatewayAPIManagementModeMetrics)
+		t.Run("testGatewayAPIManagementModeCRDCompliance", testGatewayAPIManagementModeCRDCompliance)
+		t.Run("testGatewayAPIManagementModeUnmanaged", testGatewayAPIManagementModeUnmanaged)
+		t.Run("testGatewayAPIManagementModeTakeover", testGatewayAPIManagementModeTakeover)
+	}
 	if gatewayAPIWithoutOLMEnabled {
 		t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
 	}
@@ -145,10 +169,16 @@ func testGatewayAPIResources(t *testing.T) {
 	ensureCRDs(t)
 
 	// Deleting CRDs to ensure they gets recreated again
-	bypassVAP(t, deleteCRDs)
+	deleteCRDs(t)
 
 	// Make sure all the *.gateway.networking.k8s.io CRDs are available since they should be recreated after manual deletion.
 	ensureCRDs(t)
+
+	// CVO previously managed the admission policy and binding; CIO now manages
+	// them, so verify that CIO reconciles both resources after deletion.
+	if err := assertAdmissionPolicyRecreated(t); err != nil {
+		t.Fatalf("failed to verify admission policy and binding recreation: %v", err)
+	}
 }
 
 // testGatewayAPIIstioInstallationOLM verifies that once the gatewayclass is
@@ -423,13 +453,13 @@ func testGatewayAPIManualDeployment(t *testing.T) {
 // denies admission requests attempting to modify Gateway API CRDs on behalf of a user
 // who is not the ingress operator's service account.
 func testGatewayAPIResourcesProtection(t *testing.T) {
-	// Create test experimental CRDs to be able to check the VAP protection
-	// of the update verb for the experimental Gateway API group.
+	// Create test CRDs to be able to check the VAP protection
+	// of the update verb for the Gateway API group.
 	// Since an API `Get` is called before the update, the CRD must exist in the cluster,
 	// just like standard Gateway API CRDs.
-	bypassVAP(t, ensureTestCRDs)
+	ensureTestCRDs(t)
 	t.Cleanup(func() {
-		bypassVAP(t, deleteTestCRDs)
+		deleteTestCRDs(t)
 	})
 	// Get kube client which impersonates ingress operator's service account.
 	kubeConfig, err := config.GetConfig()
@@ -451,9 +481,10 @@ func testGatewayAPIResourcesProtection(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name           string
-		kclient        client.Client
-		expectedErrMsg string
+		name               string
+		kclient            client.Client
+		expectedErrMsg     string
+		requiresPodBinding bool
 	}{
 		{
 			name:           "Ingress operator service account required",
@@ -461,21 +492,25 @@ func testGatewayAPIResourcesProtection(t *testing.T) {
 			expectedErrMsg: "Gateway API Custom Resource Definitions are managed by the Ingress Operator and may not be modified",
 		},
 		{
-			name:           "Pod binding required",
-			kclient:        kubeClient,
-			expectedErrMsg: "this user must have both \"authentication.kubernetes.io/node-name\" and \"authentication.kubernetes.io/pod-name\" claims",
+			name:               "Pod binding required",
+			kclient:            kubeClient,
+			expectedErrMsg:     "this user must have both \"authentication.kubernetes.io/node-name\" and \"authentication.kubernetes.io/pod-name\" claims",
+			requiresPodBinding: true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.requiresPodBinding && (infraConfig.Status.ControlPlaneTopology == configv1.ExternalTopologyMode ||
+				(infraConfig.Status.PlatformStatus != nil && infraConfig.Status.PlatformStatus.Type == configv1.IBMCloudPlatformType)) {
+				t.Skip("pod-bound validation is not required on External topology or IBMCloud")
+			}
 			// Verify that GatewayAPI CRD creation is forbidden.
 			for i := range testCRDs {
 				if err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, 60*time.Second, false, func(ctx context.Context) (bool, error) {
 					if err := tc.kclient.Create(ctx, testCRDs[i]); err != nil {
 						if kerrors.IsAlreadyExists(err) {
-							// VAP was disabled and re-enabled at the beginning of the test.
-							// It may take some time for the API server to process this change and register the VAP.
+							// It may take some time for the API server to observe admission policy changes.
 							// As a result, we might encounter a "CRD X already exists" error.
 							// To handle this, we allow the API server some time to catch up.
 							t.Logf("Failed to create CRD %q: %v; retrying...", testCRDs[i].Name, err)
@@ -1442,7 +1477,7 @@ func testOperatorDegradedCondition(t *testing.T) {
 
 	// Create test CRDs to check if the ingress cluster operator
 	// transitions to the Degraded state.
-	bypassVAP(t, ensureTestCRDs)
+	ensureTestCRDs(t)
 	expectedDegraded = []configv1.ClusterOperatorStatusCondition{
 		{
 			Type:   configv1.OperatorDegraded,
@@ -1456,7 +1491,7 @@ func testOperatorDegradedCondition(t *testing.T) {
 
 	// Remove the experimental CRDs to checks that the ingress cluster operator
 	// recovers from the Degraded state.
-	bypassVAP(t, deleteTestCRDs)
+	deleteTestCRDs(t)
 	expectedDegraded = []configv1.ClusterOperatorStatusCondition{
 		{
 			Type:   configv1.OperatorDegraded,
@@ -1484,9 +1519,10 @@ func ensureCRDs(t *testing.T) {
 // deleteCRDs deletes Gateway API custom resource definitions.
 func deleteCRDs(t *testing.T) {
 	t.Helper()
+	crdClient := gatewayAPICRDClient(t)
 
 	for _, crdName := range crdNames {
-		err := deleteExistingCRD(t, crdName)
+		err := deleteExistingCRD(t, crdClient, crdName)
 		if err != nil {
 			t.Errorf("failed to delete crd %s: %v", crdName, err)
 		}
@@ -1527,9 +1563,10 @@ func ensureGatewayObjectCreation(t *testing.T, ns *corev1.Namespace) error {
 // deleteTestCRDs deletes test Gateway API custom resource definitions.
 func deleteTestCRDs(t *testing.T) {
 	t.Helper()
+	crdClient := gatewayAPICRDClient(t)
 
 	for _, crdName := range testCRDNames {
-		err := deleteExistingCRD(t, crdName)
+		err := deleteExistingCRD(t, crdClient, crdName)
 		if err != nil {
 			t.Errorf("failed to delete crd %s: %v", crdName, err)
 		}
@@ -1538,8 +1575,9 @@ func deleteTestCRDs(t *testing.T) {
 
 // ensureTestCRDs creates test Gateway API custom resource definitions.
 func ensureTestCRDs(t *testing.T) {
+	crdClient := gatewayAPICRDClient(t)
 	for _, crdName := range testCRDNames {
-		if _, err := createCRD(crdName); err != nil {
+		if _, err := createCRD(t, crdClient, crdName); err != nil {
 			t.Fatalf("failed to create test crd %q: %v", crdName, err)
 		} else {
 			t.Logf("created test crd %q", crdName)
@@ -1588,4 +1626,47 @@ func ensureGatewayObjectSuccess(t *testing.T, ns *corev1.Namespace) []string {
 	}
 
 	return errs
+}
+
+func createPrometheusClient(t *testing.T) prometheusv1.API {
+	t.Helper()
+	kubeConfig, err := config.GetConfig()
+	if err != nil {
+		t.Fatalf("failed to get kube config: %v", err)
+	}
+	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
+	if err != nil {
+		t.Fatalf("failed to create kube client: %v", err)
+	}
+	routeClient, err := routev1client.NewForConfig(kubeConfig)
+	if err != nil {
+		t.Fatalf("failed to create route client: %v", err)
+	}
+	prometheusClient, err := metrics.NewPrometheusClient(t.Context(), kubeClient, routeClient)
+	if err != nil {
+		t.Fatalf("failed to create Prometheus client: %v", err)
+	}
+	return prometheusClient
+}
+
+func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expected float64, msg string) {
+	t.Helper()
+	assert.Eventually(t, func() bool {
+		result, _, err := client.Query(t.Context(), query, time.Now())
+		if err != nil {
+			t.Logf("failed to query Prometheus: %v", err)
+			return false
+		}
+		vector, ok := result.(model.Vector)
+		if !ok {
+			t.Logf("unexpected result type: %T", result)
+			return false
+		}
+		if len(vector) == 0 {
+			t.Logf("metric not yet available (empty vector)")
+			return false
+		}
+		t.Logf("metric found: labels=%v value=%v", vector[0].Metric, vector[0].Value)
+		return float64(vector[0].Value) == expected
+	}, 2*time.Minute, 5*time.Second, msg)
 }

@@ -88,6 +88,16 @@ spec:
             AWS NLB that may have hairpin connection failures. Connections from pods to routes
             served by router pods on the same node may time out. Set the NLB protocol field to
             PROXY to fix, or TCP to keep current behavior. See the alert description for commands.
+      - alert: GatewayAPIUnmanagedCRDsFound
+        expr: ingress_controller_gateway_api_unmanaged_crds == 1
+        for: 1h
+        labels:
+          severity: warning
+          namespace: openshift-ingress-operator
+        annotations:
+          summary: Unmanaged Gateway API CRD detected
+          description: "This alert fires when a Custom Resource Definition in the gateway.networking.k8s.io group exists on the cluster that the Cluster Ingress Operator does not manage (for example, a third-party or unexpected CRD). This does not block the operator's own Gateway API CRDs from functioning, but blocks taking over management of Gateway API CRDs (TakeoverBlocked) until resolved, and the CRD is not protected by the operator's ValidatingAdmissionPolicy."
+          message: "The Gateway API CRD {{ $labels.name }} is not managed by the Cluster Ingress Operator."
       # Recording rules related to route metrics for sending via telemetry
       - expr: min(route_metrics_controller_routes_per_shard)
         record: cluster:route_metrics_controller_routes_per_shard:min

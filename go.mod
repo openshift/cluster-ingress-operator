@@ -26,6 +26,7 @@ require (
 	github.com/operator-framework/api v0.30.0
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.23.2
+	github.com/prometheus/client_model v0.6.2
 	github.com/prometheus/common v0.68.1
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.11.1
@@ -168,7 +169,6 @@ require (
 	github.com/peterbourgon/diskv v2.0.1+incompatible // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
-	github.com/prometheus/client_model v0.6.2 // indirect
 	github.com/prometheus/procfs v0.20.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
@@ -230,3 +230,9 @@ replace github.com/imdario/mergo => github.com/imdario/mergo v0.3.5
 // Use OSSM release-3.3.8 branch (downstream fork of sail-operator).
 // Replace needed because the fork keeps upstream module name for compatibility.
 replace github.com/istio-ecosystem/sail-operator => github.com/openshift-service-mesh/sail-operator v0.0.0-20261006191828-d8e8ebc0e3e5
+
+// TEMPORARY: Use openshift/api#3248 (release-4.22 Ingress operator API v1
+// with the GatewayAPIManagementMode knob) until it merges.  Remove this
+// replace and bump github.com/openshift/api to the merged release-4.22
+// revision before merging.
+replace github.com/openshift/api => github.com/gcs278/api v0.0.0-20261218035045-f8fdeba8ebcd

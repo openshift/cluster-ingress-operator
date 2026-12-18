@@ -1,12 +1,14 @@
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
+apiVersion: operator.openshift.io/v1
+kind: Ingress
 metadata:
-  name: openshift-ingress-operator-gatewayapi-crd-admission
+  name: cluster
   annotations:
     capability.openshift.io/name: Ingress
     include.release.openshift.io/ibm-cloud-managed: "true"
     include.release.openshift.io/self-managed-high-availability: "true"
     include.release.openshift.io/single-node-developer: "true"
+    release.openshift.io/feature-gate: GatewayAPIManagementMode
+    release.openshift.io/create-only: "true"
 spec:
-  policyName: openshift-ingress-operator-gatewayapi-crd-admission
-  validationActions: [Deny]
+  gatewayAPI:
+    managementMode: Managed

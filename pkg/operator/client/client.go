@@ -12,6 +12,7 @@ import (
 
 	sailv1 "github.com/istio-ecosystem/sail-operator/api/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	kscheme "k8s.io/client-go/kubernetes/scheme"
@@ -60,6 +61,9 @@ func init() {
 		panic(err)
 	}
 	if err := machinev1.Install(scheme); err != nil {
+		panic(err)
+	}
+	if err := admissionregistrationv1.AddToScheme(scheme); err != nil {
 		panic(err)
 	}
 }
