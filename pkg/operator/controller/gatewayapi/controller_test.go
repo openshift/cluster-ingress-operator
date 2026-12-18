@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,11 +25,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -302,6 +307,7 @@ func Test_Reconcile(t *testing.T) {
 					DependentControllers:            []controller.Controller{ctrl},
 				},
 				fieldIndexer: FakeIndexer{},
+				runnables:    newFakeManager(t),
 			}
 			req := reconcile.Request{
 				NamespacedName: types.NamespacedName{
@@ -385,6 +391,7 @@ func TestReconcileOnlyStartsControllerOnce(t *testing.T) {
 			DependentControllers:            []controller.Controller{ctrl},
 		},
 		fieldIndexer: FakeIndexer{},
+		runnables:    newFakeManager(t),
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 
@@ -427,6 +434,7 @@ func TestEnsureDependentControllersRetriesPartialIndexRegistration(t *testing.T)
 			DependentControllers: []controller.Controller{ctrl},
 		},
 		fieldIndexer: indexer,
+		runnables:    newFakeManager(t),
 	}
 
 	err := reconciler.ensureDependentControllers(context.Background())
@@ -467,6 +475,7 @@ func TestEnsureDependentControllersPropagatesCancellation(t *testing.T) {
 			DependentControllers: []controller.Controller{ctrl},
 		},
 		fieldIndexer: indexer,
+		runnables:    newFakeManager(t),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -511,6 +520,154 @@ type retryingFakeIndexer struct {
 	calls      map[string]int
 	failures   map[string]int
 	registered map[string]struct{}
+}
+
+// fakeManager implements runnableAdder.  Like a controller-runtime
+// manager that has already been started, it starts each added runnable
+// immediately.  Add() fails for the call numbers listed in addFailures.
+type fakeManager struct {
+	ctx         context.Context
+	mu          sync.Mutex
+	addCalls    int
+	addFailures map[int]error
+	added       []manager.Runnable
+}
+
+func newFakeManager(t *testing.T) *fakeManager {
+	return &fakeManager{ctx: t.Context(), addFailures: map[int]error{}}
+}
+
+func (m *fakeManager) Add(r manager.Runnable) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.addCalls++
+	if err := m.addFailures[m.addCalls]; err != nil {
+		return err
+	}
+	m.added = append(m.added, r)
+	go func() { _ = r.Start(m.ctx) }()
+	return nil
+}
+
+func (m *fakeManager) addedRunnables() []manager.Runnable {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]manager.Runnable(nil), m.added...)
+}
+
+// failingController is a controller whose Start() fails the way a
+// controller-runtime controller does when one of its sources cannot sync
+// within CacheSyncTimeout, for example because the operator lacks RBAC to
+// list the watched resource.
+type failingController struct {
+	testutil.FakeController
+	err error
+}
+
+func (c *failingController) Start(context.Context) error { return c.err }
+
+// TestEnsureDependentControllersAddsControllersToManager verifies that
+// dependent controllers are handed to the manager instead of being started
+// directly, so that the manager owns their lifecycle.
+func TestEnsureDependentControllersAddsControllersToManager(t *testing.T) {
+	first := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	second := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	mgr := newFakeManager(t)
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{first, second},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.True(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables())
+}
+
+// TestDependentControllerStartFailureStopsManager uses a real
+// controller-runtime manager to verify the behavior the fix relies on: a
+// dependent controller that fails to start makes the manager return that
+// error (and hence the operator exit and be restarted) instead of the
+// failure only being logged while the operator keeps running without the
+// controller.
+func TestDependentControllerStartFailureStopsManager(t *testing.T) {
+	mgr, err := manager.New(&rest.Config{Host: "https://127.0.0.1:1"}, manager.Options{
+		Metrics:                 metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress:  "0",
+		GracefulShutdownTimeout: ptr.To(5 * time.Second),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mgrErr := make(chan error, 1)
+	go func() { mgrErr <- mgr.Start(ctx) }()
+
+	// The gatewayapi controller adds dependent controllers from its
+	// reconcile, i.e. after the manager has been started.
+	syncErr := fmt.Errorf("failed to wait for gateway_networkpolicy_controller caches to sync kind source: *v1.Gateway: timed out waiting for cache to be synced")
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{&failingController{err: syncErr}},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+	require.NoError(t, reconciler.ensureDependentControllers(ctx))
+
+	select {
+	case err := <-mgrErr:
+		assert.ErrorIs(t, err, syncErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("manager kept running after a dependent controller failed to start")
+	}
+}
+
+// TestEnsureDependentControllersRetriesPartialAdd verifies that if the
+// manager rejects a dependent controller, a later reconcile adds only the
+// controllers that have not been added yet.  Adding a controller twice
+// would make the manager start it twice, which controller-runtime rejects.
+func TestEnsureDependentControllersRetriesPartialAdd(t *testing.T) {
+	first := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	second := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	mgr := newFakeManager(t)
+	mgr.addFailures[2] = fmt.Errorf("transient failure")
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{first, second},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+
+	err := reconciler.ensureDependentControllers(context.Background())
+	assert.ErrorContains(t, err, "failed to add dependent controller 1")
+	assert.False(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first}, mgr.addedRunnables())
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.True(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables())
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables(), "no controller may be added twice")
+}
+
+// TestEnsureDependentControllersRequiresManager verifies that a reconciler
+// without a manager fails before registering any field indexes.
+func TestEnsureDependentControllersRequiresManager(t *testing.T) {
+	indexer := newRetryingFakeIndexer()
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{&testutil.FakeController{T: t}},
+		},
+		fieldIndexer: indexer,
+	}
+	assert.ErrorContains(t, reconciler.ensureDependentControllers(context.Background()), "no manager configured")
+	assert.False(t, reconciler.controllersStarted)
+	assert.Empty(t, indexer.calls, "no field index may be registered without a manager")
 }
 
 func newRetryingFakeIndexer() *retryingFakeIndexer {
