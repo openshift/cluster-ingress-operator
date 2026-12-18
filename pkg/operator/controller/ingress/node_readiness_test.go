@@ -3,6 +3,7 @@ package ingress
 import (
 	"context"
 	"testing"
+	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
@@ -13,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilclock "k8s.io/utils/clock"
+	utilclocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -121,7 +124,8 @@ func Test_syncIngressControllerStatus_nodeReadiness(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, deployment.Spec.Template.Spec.Affinity.NodeAffinity, "fixture must exercise production node affinity")
 			nodes := &corev1.NodeList{Items: tc.nodes}
-			require.Equal(t, tc.waiting, shouldWaitForNodes(ic, deployment, configv1.ExternalTopologyMode, nodes))
+			waiting, _ := evaluateNodeWait(ic, deployment, configv1.ExternalTopologyMode, nodes)
+			require.Equal(t, tc.waiting, waiting)
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
 			require.NoError(t, operatorv1.AddToScheme(scheme))
@@ -170,6 +174,11 @@ func Test_syncIngressControllerStatus_nodeLifecycle(t *testing.T) {
 	require.NoError(t, operatorv1.AddToScheme(scheme))
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ic).WithObjects(ic).Build()
 	r := &reconciler{client: kubeClient, config: config}
+	fakeClock := utilclocktesting.NewFakeClock(time.Time{})
+	clock = fakeClock
+	defer func() {
+		clock = utilclock.RealClock{}
+	}()
 	name := types.NamespacedName{Namespace: ic.Namespace, Name: ic.Name}
 	step := func(nodes *corev1.NodeList, wantStatus operatorv1.ConditionStatus, wantWaiting bool) {
 		t.Helper()
@@ -187,11 +196,19 @@ func Test_syncIngressControllerStatus_nodeLifecycle(t *testing.T) {
 		require.Equal(t, wantWaiting, available.Reason == ReasonAwaitingNodes)
 	}
 	step(&corev1.NodeList{}, operatorv1.ConditionFalse, true)
+	startupAvailable, found := findOperatorCondition(ic.Status.Conditions, IngressControllerDeploymentAvailableConditionType)
+	require.True(t, found)
+	startupTransitionTime := startupAvailable.LastTransitionTime
+	fakeClock.Step(time.Minute)
 	nodes := &corev1.NodeList{Items: []corev1.Node{{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"kubernetes.io/os": "linux", "node-role.kubernetes.io/worker": ""}},
 		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 	}}}
 	step(nodes, operatorv1.ConditionFalse, false)
+	firstNodeAvailable, found := findOperatorCondition(ic.Status.Conditions, IngressControllerDeploymentAvailableConditionType)
+	require.True(t, found)
+	require.True(t, firstNodeAvailable.LastTransitionTime.Time.Equal(startupTransitionTime.Add(time.Minute)),
+		"the first eligible worker must reset the startup grace timers")
 	deployment.Status = appsv1.DeploymentStatus{
 		Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
 		Conditions: []appsv1.DeploymentCondition{
