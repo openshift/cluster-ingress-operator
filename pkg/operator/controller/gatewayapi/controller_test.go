@@ -525,16 +525,28 @@ type retryingFakeIndexer struct {
 // fakeManager implements runnableAdder.  Like a controller-runtime
 // manager that has already been started, it starts each added runnable
 // immediately.  Add() fails for the call numbers listed in addFailures.
+// Errors returned by a runnable's Start() are recorded and reported as test
+// failures when the test finishes; tests that expect a start failure use a
+// real manager instead (see TestDependentControllerStartFailureStopsManager).
 type fakeManager struct {
 	ctx         context.Context
 	mu          sync.Mutex
 	addCalls    int
 	addFailures map[int]error
 	added       []manager.Runnable
+	startErrs   []error
 }
 
 func newFakeManager(t *testing.T) *fakeManager {
-	return &fakeManager{ctx: t.Context(), addFailures: map[int]error{}}
+	m := &fakeManager{ctx: t.Context(), addFailures: map[int]error{}}
+	t.Cleanup(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, err := range m.startErrs {
+			t.Errorf("unexpected error starting runnable: %v", err)
+		}
+	})
+	return m
 }
 
 func (m *fakeManager) Add(r manager.Runnable) error {
@@ -545,7 +557,13 @@ func (m *fakeManager) Add(r manager.Runnable) error {
 		return err
 	}
 	m.added = append(m.added, r)
-	go func() { _ = r.Start(m.ctx) }()
+	go func() {
+		if err := r.Start(m.ctx); err != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.startErrs = append(m.startErrs, err)
+		}
+	}()
 	return nil
 }
 
