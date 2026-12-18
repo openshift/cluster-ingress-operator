@@ -53,12 +53,10 @@ if [[ "$BUNDLE_VERSION" = "v1.3.0" ]]; then
     git cherry-pick 7f612b97fec9edd3aa32d193a4e9b4c3161ed09a
 fi
 
-# Patch conformance helper MakeTLSRequestAndExpectFailureResponse locally: it
-# is one-shot and mistakes a not-yet-ready DNS/ELB connection error for the
-# expected TLS rejection; the patch retries until the handshake reaches the
-# client-cert stage or times out.  Convert to a cherry-pick once the fix lands in main.
-git apply "${SCRIPT_DIR}/gateway-api-conformance-tls-failure-retry.patch"
-echo "Applied gateway-api TLS failure-retry patch"
+# Patch conformance TLS failure helper locally to wait for DNS and retry
+# pre-handshake errors. Convert to a cherry-pick once upstream lands.
+git apply "${SCRIPT_DIR}/gateway-api-conformance-tls-dns-first-validation.patch"
+echo "Applied gateway-api TLS DNS-first validation patch"
 
 echo "Go version: $(go version)"
 if [[ -f go.work ]]; then
