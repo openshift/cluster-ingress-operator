@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2783,6 +2785,185 @@ func referenceGrantStorageVersion(t *testing.T) string {
 		}
 	}
 	return "v1beta1"
+}
+
+// buildTCPGatewayWithListener builds a Gateway with a TCP listener on the given
+// port and a dummy HTTP listener with a hostname so DNS is provisioned for the Gateway.
+func buildTCPGatewayWithListener(name, namespace, gcName, hostname string, port gatewayapiv1.PortNumber) *gatewayapiv1.Gateway {
+	fromNamespace := gatewayapiv1.FromNamespaces(allNamespaces)
+	allowedRoutes := gatewayapiv1.AllowedRoutes{
+		Namespaces: &gatewayapiv1.RouteNamespaces{From: &fromNamespace},
+	}
+	return &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayapiv1.GatewaySpec{
+			GatewayClassName: gatewayapiv1.ObjectName(gcName),
+			Listeners: []gatewayapiv1.Listener{
+				{
+					Name:     "http",
+					Hostname: ptr.To(gatewayapiv1.Hostname(hostname)),
+					Port:     80,
+					Protocol: gatewayapiv1.HTTPProtocolType,
+				},
+				{
+					Name:          "tcp",
+					Port:          port,
+					Protocol:      gatewayapiv1.TCPProtocolType,
+					AllowedRoutes: &allowedRoutes,
+				},
+			},
+		},
+	}
+}
+
+// buildTCPRoute builds a typed TCPRoute that attaches to the given gateway and
+// forwards to a Service backend.
+func buildTCPRoute(name, namespace, gatewayName, gatewayNamespace, backendName, backendNamespace string, backendPort int32) *gatewayapiv1.TCPRoute {
+	gwNS := gatewayapiv1.Namespace(gatewayNamespace)
+	backendNS := gatewayapiv1.Namespace(backendNamespace)
+	return &gatewayapiv1.TCPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayapiv1.TCPRouteSpec{
+			CommonRouteSpec: gatewayapiv1.CommonRouteSpec{
+				ParentRefs: []gatewayapiv1.ParentReference{{
+					Name:      gatewayapiv1.ObjectName(gatewayName),
+					Namespace: &gwNS,
+				}},
+			},
+			Rules: []gatewayapiv1.TCPRouteRule{{
+				BackendRefs: []gatewayapiv1.BackendRef{{
+					BackendObjectReference: gatewayapiv1.BackendObjectReference{
+						Name:      gatewayapiv1.ObjectName(backendName),
+						Namespace: &backendNS,
+						Port:      ptr.To(gatewayapiv1.PortNumber(backendPort)),
+					},
+				}},
+			}},
+		},
+	}
+}
+
+// assertTCPRouteCondition polls until the named TCPRoute has the expected
+// condition on the given parent gateway, or until the timeout elapses.
+func assertTCPRouteCondition(t *testing.T, routeNN, gwNN types.NamespacedName, condType string, condStatus metav1.ConditionStatus, reason string, timeout time.Duration) {
+	t.Helper()
+	route := &gatewayapiv1.TCPRoute{}
+	if err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, routeNN, route); err != nil {
+			t.Logf("failed to get TCPRoute %v: %v; retrying...", routeNN, err)
+			return false, nil
+		}
+		if len(route.Status.Parents) == 0 {
+			t.Logf("TCPRoute %v: no parent status for gateway %v yet", routeNN, gwNN)
+			return false, nil
+		}
+		for _, p := range route.Status.Parents {
+			if string(p.ParentRef.Name) != gwNN.Name {
+				continue
+			}
+			// Per Gateway API spec, an omitted namespace defaults to the route's
+			// own namespace, not the gateway's namespace.
+			parentNS := routeNN.Namespace
+			if p.ParentRef.Namespace != nil {
+				parentNS = string(*p.ParentRef.Namespace)
+			}
+			if parentNS != gwNN.Namespace {
+				continue
+			}
+			c := meta.FindStatusCondition(p.Conditions, condType)
+			if c == nil {
+				t.Logf("TCPRoute %v: parent %v has no %q condition yet", routeNN, gwNN, condType)
+				return false, nil
+			}
+			if c.ObservedGeneration != route.Generation {
+				t.Logf("TCPRoute %v: condition %q observedGeneration %d != generation %d; retrying...", routeNN, condType, c.ObservedGeneration, route.Generation)
+				return false, nil
+			}
+			if c.Status != condStatus {
+				t.Logf("TCPRoute %v: condition %q is %v (want %v), reason=%q", routeNN, condType, c.Status, condStatus, c.Reason)
+				return false, nil
+			}
+			if reason != "" && c.Reason != reason {
+				t.Logf("TCPRoute %v: condition %q has reason %q (want %q)", routeNN, condType, c.Reason, reason)
+				return false, nil
+			}
+			return true, nil
+		}
+		t.Logf("TCPRoute %v: no matching parent for gateway %v in status", routeNN, gwNN)
+		return false, nil
+	}); err != nil {
+		t.Logf("Last observed TCPRoute:\n%s", util.ToYaml(route))
+		t.Fatalf("TCPRoute %v did not reach condition %q=%v (reason=%q) within %v: %v", routeNN, condType, condStatus, reason, timeout, err)
+	}
+}
+
+// assertTCPEchoTraffic dials each gateway address on the given port and
+// verifies that the socat echo backend returns an HTTP/1.0 200 response,
+// proving traffic flows end-to-end through the TCPRoute.
+func assertTCPEchoTraffic(t *testing.T, addresses []string, port int, timeout time.Duration) {
+	t.Helper()
+	require.NotEmpty(t, addresses, "no gateway addresses to dial")
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	for _, address := range addresses {
+		assertDNSResolution(t, address)
+		addr := net.JoinHostPort(address, strconv.Itoa(port))
+		if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			conn, err := dialer.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				t.Logf("TCP dial %s: %v; retrying...", addr, err)
+				return false, nil
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Logf("TCP SetDeadline %s: %v; retrying...", addr, err)
+				return false, nil
+			}
+			if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\n\r\n"); err != nil {
+				t.Logf("TCP write to %s: %v; retrying...", addr, err)
+				return false, nil
+			}
+			response, err := bufio.NewReader(conn).ReadString('\n')
+			if err != nil {
+				t.Logf("TCP read from %s: %v; retrying...", addr, err)
+				return false, nil
+			}
+			if !strings.HasPrefix(response, "HTTP/1.0 200") {
+				t.Logf("TCP response from %s: %q; retrying...", addr, response)
+				return false, nil
+			}
+			return true, nil
+		}); err != nil {
+			t.Errorf("TCP traffic through gateway %s did not succeed within %v: %v", addr, timeout, err)
+		}
+	}
+}
+
+// buildReferenceGrantForTCPRoute builds a ReferenceGrant in backendNamespace
+// that permits TCPRoutes from routeNamespace to reference Services in backendNamespace.
+func buildReferenceGrantForTCPRoute(name, routeNamespace, backendNamespace string) *gatewayapiv1.ReferenceGrant {
+	return &gatewayapiv1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: backendNamespace,
+		},
+		Spec: gatewayapiv1.ReferenceGrantSpec{
+			From: []gatewayapiv1.ReferenceGrantFrom{{
+				Group:     gatewayapiv1.GroupName,
+				Kind:      "TCPRoute",
+				Namespace: gatewayapiv1.Namespace(routeNamespace),
+			}},
+			To: []gatewayapiv1.ReferenceGrantTo{{
+				Group: "",
+				Kind:  "Service",
+			}},
+		},
+	}
 }
 
 // createReferenceGrant creates a ReferenceGrant using unstructured objects (since
