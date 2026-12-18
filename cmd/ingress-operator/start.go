@@ -37,8 +37,6 @@ const (
 	// defaultTrustedCABundle is the fully qualified path of the trusted CA bundle
 	// that is mounted from configmap openshift-ingress-operator/trusted-ca.
 	defaultTrustedCABundle           = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
-	defaultGatewayAPIOperatorCatalog = "redhat-operators"
-	defaultGatewayAPIOperatorChannel = "stable"
 	defaultGatewayAPIOperatorVersion = "servicemeshoperator3.v3.5.1"
 	defaultIstioVersion              = "v1.31-latest"
 )
@@ -70,11 +68,8 @@ type StartOptions struct {
 	CanaryImage string
 	// ReleaseVersion is the cluster version which the operator will converge to.
 	ReleaseVersion string
-	// GatewayAPIOperatorCatalog is the catalog source to use to install the Gateway API implementation.
-	GatewayAPIOperatorCatalog string
-	// GatewayAPIOperatorChannel is the release channel of the Gateway API implementation to install.
-	GatewayAPIOperatorChannel string
-	// GatewayAPIOperatorVersion is the name and release of the Gateway API implementation to install.
+	// GatewayAPIOperatorVersion is the name and release of the OSSM operator
+	// version whose InstallPlans may own Istio CRDs.
 	GatewayAPIOperatorVersion string
 	// IstioVersion is the version Istio to install.
 	IstioVersion string
@@ -110,9 +105,7 @@ func NewStartCommand() *cobra.Command {
 	_ = cmd.Flags().MarkDeprecated("metrics-listen-addr", "use --metrics-bind-addr instead")
 	cmd.Flags().StringVarP(&options.MetricsCertDir, "metrics-cert-dir", "", "", "directory containing tls.crt and tls.key for the metrics endpoint")
 	cmd.Flags().StringVarP(&options.ShutdownFile, "shutdown-file", "s", defaultTrustedCABundle, "if provided, shut down the operator when this file changes")
-	cmd.Flags().StringVarP(&options.GatewayAPIOperatorCatalog, "gateway-api-operator-catalog", "", defaultGatewayAPIOperatorCatalog, "catalog source for the Gateway API implementation to install")
-	cmd.Flags().StringVarP(&options.GatewayAPIOperatorChannel, "gateway-api-operator-channel", "", defaultGatewayAPIOperatorChannel, "release channel of the Gateway API implementation to install")
-	cmd.Flags().StringVarP(&options.GatewayAPIOperatorVersion, "gateway-api-operator-version", "", defaultGatewayAPIOperatorVersion, "name and release of the Gateway API implementation to install")
+	cmd.Flags().StringVarP(&options.GatewayAPIOperatorVersion, "gateway-api-operator-version", "", defaultGatewayAPIOperatorVersion, "name and release of the OSSM operator version whose InstallPlans may own Istio CRDs")
 	cmd.Flags().StringVarP(&options.IstioVersion, "istio-version", "", defaultIstioVersion, "version Istio to install")
 
 	if err := cmd.MarkFlagRequired("namespace"); err != nil {
@@ -232,8 +225,6 @@ func start(opts *StartOptions) error {
 		DefaultHAProxyVersion:     defaultHAProxyVersion,
 		DeprecatedHAProxyVersion:  opts.DeprecatedHAProxyVersion,
 		CanaryImage:               opts.CanaryImage,
-		GatewayAPIOperatorCatalog: opts.GatewayAPIOperatorCatalog,
-		GatewayAPIOperatorChannel: opts.GatewayAPIOperatorChannel,
 		GatewayAPIOperatorVersion: opts.GatewayAPIOperatorVersion,
 		IstioVersion:              opts.IstioVersion,
 		MetricsBindAddress:        opts.MetricsBindAddr,

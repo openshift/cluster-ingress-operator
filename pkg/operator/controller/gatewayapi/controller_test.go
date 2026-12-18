@@ -63,10 +63,8 @@ func Test_Reconcile(t *testing.T) {
 	}
 
 	tests := []struct {
-		name               string
-		marketplaceEnabled bool
-		olmEnabled         bool
-		existingObjects    []runtime.Object
+		name            string
+		existingObjects []runtime.Object
 		// existingStatusSubresource contains the original version of objects
 		// whose status will updated by Reconcile function.
 		// This field is similar to `existingObjects` but is specifically used
@@ -82,9 +80,7 @@ func Test_Reconcile(t *testing.T) {
 		expectRequeue      bool
 	}{
 		{
-			name:               "gateway API enabled",
-			marketplaceEnabled: true,
-			olmEnabled:         true,
+			name: "gateway API enabled",
 			existingObjects: []runtime.Object{
 				co("ingress"),
 			},
@@ -108,10 +104,8 @@ func Test_Reconcile(t *testing.T) {
 			expectRequeue:   true,
 		},
 		{
-			name:               "gateway API enabled with established CRDs",
-			marketplaceEnabled: true,
-			olmEnabled:         true,
-			existingObjects:    append(establishedManagedCRDs(), co("ingress")),
+			name:            "gateway API enabled with established CRDs",
+			existingObjects: append(establishedManagedCRDs(), co("ingress")),
 			expectCreate: []client.Object{
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
@@ -133,34 +127,7 @@ func Test_Reconcile(t *testing.T) {
 			expectRequeue:   false,
 		},
 		{
-			name:               "GatewayAPI enabled, GatewayAPIController enabled, marketplace and OLM capabilities disabled",
-			marketplaceEnabled: false,
-			olmEnabled:         false,
-			existingObjects: []runtime.Object{
-				co("ingress"),
-			},
-			expectCreate: []client.Object{
-				crd("gatewayclasses.gateway.networking.k8s.io"),
-				crd("gateways.gateway.networking.k8s.io"),
-				crd("grpcroutes.gateway.networking.k8s.io"),
-				crd("httproutes.gateway.networking.k8s.io"),
-				crd("referencegrants.gateway.networking.k8s.io"),
-				crd("backendtlspolicies.gateway.networking.k8s.io"),
-				crd("listenersets.gateway.networking.k8s.io"),
-				crd("tcproutes.gateway.networking.k8s.io"),
-				crd("tlsroutes.gateway.networking.k8s.io"),
-				crd("udproutes.gateway.networking.k8s.io"),
-				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
-				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
-			},
-			expectUpdate:    []client.Object{},
-			expectDelete:    []client.Object{},
-			expectStartCtrl: false,
-		},
-		{
-			name:               "unmanaged gateway API CRDs created",
-			marketplaceEnabled: true,
-			olmEnabled:         true,
+			name: "unmanaged gateway API CRDs created",
 			existingObjects: []runtime.Object{
 				co("ingress"),
 				crd("invalid.test.gateway.networking.k8s.io"),
@@ -192,9 +159,7 @@ func Test_Reconcile(t *testing.T) {
 			expectRequeue:   true,
 		},
 		{
-			name:               "unmanaged gateway API CRDs removed",
-			marketplaceEnabled: true,
-			olmEnabled:         true,
+			name: "unmanaged gateway API CRDs removed",
 			existingObjects: []runtime.Object{
 				coWithExtension("ingress", `{"unmanagedGatewayAPICRDNames":"invalid.test.gateway.networking.k8s.io"}`),
 			},
@@ -224,9 +189,7 @@ func Test_Reconcile(t *testing.T) {
 			expectRequeue:   true,
 		},
 		{
-			name:               "third party CRDs",
-			marketplaceEnabled: true,
-			olmEnabled:         true,
+			name: "third party CRDs",
 			existingObjects: []runtime.Object{
 				co("ingress"),
 				crd("thirdpartycrd1.openshift.io"),
@@ -297,9 +260,7 @@ func Test_Reconcile(t *testing.T) {
 				client: cl,
 				cache:  cache,
 				config: Config{
-					MarketplaceEnabled:              tc.marketplaceEnabled,
-					OperatorLifecycleManagerEnabled: tc.olmEnabled,
-					DependentControllers:            []controller.Controller{ctrl},
+					DependentControllers: []controller.Controller{ctrl},
 				},
 				fieldIndexer: FakeIndexer{},
 			}
@@ -380,9 +341,7 @@ func TestReconcileOnlyStartsControllerOnce(t *testing.T) {
 		client: cl,
 		cache:  cache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			DependentControllers:            []controller.Controller{ctrl},
+			DependentControllers: []controller.Controller{ctrl},
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -631,10 +590,8 @@ func TestReconcile_ForbiddenIngress_BlocksOwnership(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
-			DependentControllers:            []controller.Controller{depCtrl},
+			ModeAccessor:         modeAccessor,
+			DependentControllers: []controller.Controller{depCtrl},
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -713,10 +670,8 @@ func TestReconcile_UnmanagedCRDsMetricGatedByFeatureGate(t *testing.T) {
 			client: cl,
 			cache:  cache,
 			config: Config{
-				MarketplaceEnabled:              true,
-				OperatorLifecycleManagerEnabled: true,
-				ModeAccessor:                    operatorcontroller.NewGatewayAPIModeAccessor(gateEnabled),
-				DependentControllers:            []controller.Controller{ctrl},
+				ModeAccessor:         operatorcontroller.NewGatewayAPIModeAccessor(gateEnabled),
+				DependentControllers: []controller.Controller{ctrl},
 			},
 			fieldIndexer: FakeIndexer{},
 		}
@@ -868,9 +823,7 @@ func TestReconcile_Unmanaged_SkipsCRDAndRBAC(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -952,9 +905,7 @@ func TestReconcile_TakeoverBlocked_SkipsCRDAndRBAC(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -990,9 +941,7 @@ func TestReconcile_TakeoverBlocked_SkipsCRDAndRBAC(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    restartedAccessor,
+			ModeAccessor: restartedAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1069,9 +1018,7 @@ func TestReconcile_PartialPresenceNonCompliant_TakeoverBlocked(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1144,9 +1091,7 @@ func TestReconcile_GateOff_AlwaysEnsures(t *testing.T) {
 				client: cl,
 				cache:  fakeCache,
 				config: Config{
-					MarketplaceEnabled:              true,
-					OperatorLifecycleManagerEnabled: true,
-					ModeAccessor:                    accessor,
+					ModeAccessor: accessor,
 				},
 				fieldIndexer: FakeIndexer{},
 			}
@@ -1234,9 +1179,7 @@ func TestReconcile_ManagedAndAbsent_InstallsCRDs(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1407,9 +1350,7 @@ func TestReconcile_ModeSnapshot_PreventsStaleUnmanaged(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1511,9 +1452,7 @@ func TestReconcile_ModeSnapshot_UnmanagedDeletesVAPBeforeStatus(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1611,9 +1550,7 @@ func TestReconcile_SteadyState_NoSpuriousInProgress(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1712,9 +1649,7 @@ func TestReconcile_ModeChange_SetsInProgress(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1793,9 +1728,7 @@ func TestReconcile_SnapshotFailure_ClearsStaleState(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
+			ModeAccessor: modeAccessor,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
@@ -1815,7 +1748,7 @@ func TestReconcile_SnapshotFailure_ClearsStaleState(t *testing.T) {
 // TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps verifies that
 // after a successful transition to Unmanaged, subsequent steady-state
 // reconciles do NOT call reconcileAdmissionPolicyTransition (and
-// therefore do NOT call UninstallSail or deleteAdmissionPolicy).
+// therefore do NOT call UninstallIstio or deleteAdmissionPolicy).
 func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	scheme := runtime.NewScheme()
 	configv1.Install(scheme)
@@ -1851,9 +1784,9 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(true)
 
 	var allowDependentsAtUninstallTime bool
-	uninstaller := &fakeSailUninstaller{
+	uninstaller := &fakeIstioUninstaller{
 		onUninstall: func() {
-			// Capture AllowDependents() exactly when UninstallSail is
+			// Capture AllowDependents() exactly when UninstallIstio is
 			// invoked, to verify BlockDependents flipped the gate
 			// before this call, not after.
 			allowDependentsAtUninstallTime = modeAccessor.AllowDependents()
@@ -1874,22 +1807,20 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 		client: cl,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
-			SailUninstaller:                 uninstaller,
+			ModeAccessor:     modeAccessor,
+			IstioUninstaller: uninstaller,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
 
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 
-	// First reconcile: transitions to Unmanaged. UninstallSail should be called.
+	// First reconcile: transitions to Unmanaged. UninstallIstio should be called.
 	_, err := r.Reconcile(context.Background(), req)
 	assert.NoError(t, err)
-	assert.True(t, uninstaller.called, "UninstallSail must be called on first Unmanaged reconcile")
+	assert.True(t, uninstaller.called, "UninstallIstio must be called on first Unmanaged reconcile")
 	assert.False(t, allowDependentsAtUninstallTime,
-		"BlockDependents must flip AllowDependents to false before UninstallSail is called, "+
+		"BlockDependents must flip AllowDependents to false before UninstallIstio is called, "+
 			"closing the race window against a concurrently in-flight gatewayclass reconcile")
 	assert.Equal(t, operatorv1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
 
@@ -1899,12 +1830,12 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	cl.Deleted = []client.Object{}
 
 	// Second reconcile: same Unmanaged mode (steady state).
-	// UninstallSail must NOT be called again.
+	// UninstallIstio must NOT be called again.
 	_, err = r.Reconcile(context.Background(), req)
 	ts := modeAccessor.GetTransitionState()
 	assert.NoError(t, err)
 	assert.False(t, uninstaller.called,
-		"UninstallSail must NOT be called on steady-state Unmanaged reconcile")
+		"UninstallIstio must NOT be called on steady-state Unmanaged reconcile")
 	assert.Empty(t, cl.Deleted,
 		"no VAP/VAPBinding deletions should occur on steady-state Unmanaged reconcile")
 	assert.False(t, ts.InProgress,
@@ -1947,16 +1878,14 @@ func TestReconcile_RestartInSteadyStateUnmanaged_SkipsTransitionOps(t *testing.T
 
 	informer := informertest.FakeInformers{Scheme: scheme}
 	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
-	uninstaller := &fakeSailUninstaller{}
+	uninstaller := &fakeIstioUninstaller{}
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(true) // Fresh accessor simulates a CIO restart.
 	r := &reconciler{
 		client: fakeClient,
 		cache:  fakeCache,
 		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    modeAccessor,
-			SailUninstaller:                 uninstaller,
+			ModeAccessor:     modeAccessor,
+			IstioUninstaller: uninstaller,
 		},
 		fieldIndexer: FakeIndexer{},
 	}
