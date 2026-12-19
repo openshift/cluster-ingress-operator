@@ -624,7 +624,17 @@ func TestDependentControllerStartFailureStopsManager(t *testing.T) {
 	go func() { mgrErr <- mgr.Start(ctx) }()
 
 	// The gatewayapi controller adds dependent controllers from its
-	// reconcile, i.e. after the manager has been started.
+	// reconcile, i.e. after the manager has been started.  Wait for the
+	// manager's runnable group to start so this test exercises late
+	// registration.
+	select {
+	case <-mgr.Elected():
+	case err := <-mgrErr:
+		t.Fatalf("manager exited before dependent controller registration: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the manager to start")
+	}
+
 	syncErr := fmt.Errorf("failed to wait for gateway_networkpolicy_controller caches to sync kind source: *v1.Gateway: timed out waiting for cache to be synced")
 	reconciler := &reconciler{
 		config: Config{
