@@ -562,7 +562,7 @@ github.com/opencontainers/go-digest
 ## explicit; go 1.18
 github.com/opencontainers/image-spec/specs-go
 github.com/opencontainers/image-spec/specs-go/v1
-# github.com/openshift/api v0.0.0-20260602200800-1d79f30d4668
+# github.com/openshift/api v0.0.0-20260602200800-1d79f30d4668 => github.com/gcs278/api v0.0.0-20261220004037-0b39993bf380
 ## explicit; go 1.24.0
 github.com/openshift/api
 github.com/openshift/api/annotations
@@ -1856,3 +1856,4 @@ sigs.k8s.io/yaml/goyaml.v3
 # sigs.k8s.io/gateway-api => sigs.k8s.io/gateway-api v1.3.0
 # github.com/istio-ecosystem/sail-operator => github.com/openshift-service-mesh/sail-operator v0.0.0-20260514074659-64a8e9662f03
 # golang.org/x/net => github.com/openshift-sustaining/net v0.50.0-sec.3
+# github.com/openshift/api => github.com/gcs278/api v0.0.0-20261220004037-0b39993bf380

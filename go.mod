@@ -231,3 +231,9 @@ replace (
 replace github.com/istio-ecosystem/sail-operator => github.com/openshift-service-mesh/sail-operator v0.0.0-20260514074659-64a8e9662f03
 
 replace golang.org/x/net => github.com/openshift-sustaining/net v0.50.0-sec.3
+
+// TEMPORARY: Use openshift/api#3253 (release-4.21 Ingress operator API v1
+// with the GatewayAPIManagementMode knob) until it merges.  Remove this
+// replace and bump github.com/openshift/api to the merged release-4.21
+// revision before merging.
+replace github.com/openshift/api => github.com/gcs278/api v0.0.0-20261220004037-0b39993bf380
