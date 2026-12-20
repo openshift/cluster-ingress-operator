@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/utils/pointer"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -1466,4 +1467,20 @@ func isNetworkError(err error) bool {
 		strings.Contains(msg, "connection reset by peer") ||
 		strings.Contains(msg, "i/o timeout") ||
 		strings.Contains(msg, "read tcp")
+}
+
+// crdExists returns a Boolean value indicating whether the named CRD exists.
+func crdExists(t *testing.T, client *apiextensionsclient.Clientset, crdName string) (bool, error) {
+	t.Helper()
+	if client == nil {
+		return false, fmt.Errorf("crd client cannot be null")
+	}
+
+	if _, err := client.ApiextensionsV1().CustomResourceDefinitions().Get(t.Context(), crdName, metav1.GetOptions{}); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get CRD %s: %w", crdName, err)
+	}
+	return true, nil
 }
