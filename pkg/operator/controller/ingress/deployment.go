@@ -1508,11 +1508,6 @@ func desiredRouterDeployment(ci *operatorv1.IngressController, config *Config, i
 // based on user configuration in ic.Spec.HAProxyVersion, falling back to the configured default HAProxy version
 // if unset (empty). The router image and empty version is used if there is no provided image.
 func getEffectiveHAProxyVersionAndImage(ic *operatorv1.IngressController, config *Config, ingressConfig *configv1.Ingress) (operatorv1.HAProxyVersion, string, error) {
-	if !config.FeatureMultiHAProxyEnabled {
-		// using router image in case FG is not enabled
-		return "", config.IngressControllerImage, nil
-	}
-
 	if len(config.HAProxyImages) == 0 {
 		// images map is currently optional, using router image as fallback
 		return "", config.IngressControllerImage, nil
