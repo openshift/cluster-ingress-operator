@@ -89,8 +89,8 @@
     "codeLocations": [
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
-      "test/lb_security_groups.go:52",
-      "test/lb_security_groups.go:93"
+      "test/lb_security_groups.go:55",
+      "test/lb_security_groups.go:102"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -105,8 +105,8 @@
     "codeLocations": [
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
-      "test/lb_security_groups.go:52",
-      "test/lb_security_groups.go:100"
+      "test/lb_security_groups.go:55",
+      "test/lb_security_groups.go:110"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -121,8 +121,8 @@
     "codeLocations": [
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
-      "test/lb_security_groups.go:52",
-      "test/lb_security_groups.go:122"
+      "test/lb_security_groups.go:55",
+      "test/lb_security_groups.go:133"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -137,8 +137,8 @@
     "codeLocations": [
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
-      "test/lb_security_groups.go:52",
-      "test/lb_security_groups.go:129"
+      "test/lb_security_groups.go:55",
+      "test/lb_security_groups.go:142"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -152,9 +152,9 @@
     "source": "openshift:payload:cluster-ingress-operator",
     "codeLocations": [
       "test/lb_security_groups.go:40",
-      "test/lb_security_groups.go:134",
-      "test/lb_security_groups.go:141",
-      "test/lb_security_groups.go:174"
+      "test/lb_security_groups.go:147",
+      "test/lb_security_groups.go:154",
+      "test/lb_security_groups.go:191"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
