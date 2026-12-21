@@ -277,42 +277,55 @@ func (c *clients) revokeNLBNodeSecurityGroupRules(ctx context.Context, ec2Client
 	if err != nil {
 		return err
 	}
-	// DescribeSecurityGroups returns every security group if no IDs are given.
 	if len(sgIDs) == 0 {
 		return fmt.Errorf("failed to find the security groups of any node")
 	}
-	out, err := ec2Client.DescribeSecurityGroups(ctx, &ec2.DescribeSecurityGroupsInput{GroupIds: sgIDs})
-	if err != nil {
-		return fmt.Errorf("failed to describe node security groups %v: %w", sgIDs, err)
-	}
 
 	var errs []error
-	for _, sg := range out.SecurityGroups {
-		sgID := aws.ToString(sg.GroupId)
-		nlbRules := filterIPPermissions(sg.IpPermissions, descriptions.Has)
-		if len(nlbRules) == 0 {
+	for _, sgID := range sgIDs {
+		// Describe each group separately so that a group that is already
+		// gone does not prevent cleaning up the others.
+		out, err := ec2Client.DescribeSecurityGroups(ctx, &ec2.DescribeSecurityGroupsInput{GroupIds: []string{sgID}})
+		if err != nil {
+			if isAWSErrorCode(err, "InvalidGroup.NotFound") {
+				g.GinkgoWriter.Printf("Security group %s is already gone\n", sgID)
+				continue
+			}
+			errs = append(errs, fmt.Errorf("failed to describe security group %s: %w", sgID, err))
 			continue
 		}
-		if err := revokeSecurityGroupIngress(ctx, ec2Client, sgID, nlbRules); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// The CCM keeps the MTU discovery rule while any client rule
-		// remains; it matches client rules by substring.
-		otherClientRules := filterIPPermissions(sg.IpPermissions, func(description string) bool {
-			return strings.Contains(description, nlbClientRuleDescription) && !descriptions.Has(description)
-		})
-		if len(otherClientRules) != 0 {
-			continue
-		}
-		mtuRules := filterIPPermissions(sg.IpPermissions, func(description string) bool {
-			return description == nlbMTUDiscoveryRuleDescription
-		})
-		if err := revokeSecurityGroupIngress(ctx, ec2Client, sgID, mtuRules); err != nil {
-			errs = append(errs, err)
+		for _, sg := range out.SecurityGroups {
+			if err := revokeNLBRules(ctx, ec2Client, sg, descriptions); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return utilerrors.NewAggregate(errs)
+}
+
+// revokeNLBRules revokes the ingress rules with the given descriptions from the
+// security group, followed by the MTU discovery rule if no client rule remains.
+func revokeNLBRules(ctx context.Context, ec2Client *ec2.Client, sg ec2types.SecurityGroup, descriptions sets.Set[string]) error {
+	sgID := aws.ToString(sg.GroupId)
+	nlbRules := filterIPPermissions(sg.IpPermissions, descriptions.Has)
+	if len(nlbRules) == 0 {
+		return nil
+	}
+	if err := revokeSecurityGroupIngress(ctx, ec2Client, sgID, nlbRules); err != nil {
+		return err
+	}
+	// The CCM keeps the MTU discovery rule while any client rule remains; it
+	// matches client rules by substring.
+	otherClientRules := filterIPPermissions(sg.IpPermissions, func(description string) bool {
+		return strings.Contains(description, nlbClientRuleDescription) && !descriptions.Has(description)
+	})
+	if len(otherClientRules) != 0 {
+		return nil
+	}
+	mtuRules := filterIPPermissions(sg.IpPermissions, func(description string) bool {
+		return description == nlbMTUDiscoveryRuleDescription
+	})
+	return revokeSecurityGroupIngress(ctx, ec2Client, sgID, mtuRules)
 }
 
 // filterIPPermissions returns a permission for each IP range in perms whose
@@ -357,25 +370,45 @@ func revokeSecurityGroupIngress(ctx context.Context, ec2Client *ec2.Client, sgID
 		IpPermissions: rules,
 	})
 	if err != nil {
-		if isAWSErrorCode(err, "InvalidPermission.NotFound") || isAWSErrorCode(err, "InvalidGroup.NotFound") {
-			g.GinkgoWriter.Printf("Ingress rules in security group %s are already gone: %v\n", sgID, err)
+		switch {
+		case isAWSErrorCode(err, "InvalidGroup.NotFound"):
+			g.GinkgoWriter.Printf("Security group %s is already gone\n", sgID)
 			return nil
+		case isAWSErrorCode(err, "InvalidPermission.NotFound") && len(rules) > 1:
+			// If any rule in the request is missing, EC2 revokes none
+			// of them, so revoke the rules one at a time.
+			var errs []error
+			for _, rule := range rules {
+				if err := revokeSecurityGroupIngress(ctx, ec2Client, sgID, []ec2types.IpPermission{rule}); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			return utilerrors.NewAggregate(errs)
+		case isAWSErrorCode(err, "InvalidPermission.NotFound"):
+			g.GinkgoWriter.Printf("Ingress rule in security group %s is already gone: %s\n", sgID, formatIPPermission(rules[0]))
+			return nil
+		default:
+			return fmt.Errorf("failed to revoke ingress rules from security group %s: %w", sgID, err)
 		}
-		return fmt.Errorf("failed to revoke ingress rules from security group %s: %w", sgID, err)
 	}
 	for _, rule := range rules {
-		var cidr, description string
-		if len(rule.IpRanges) != 0 {
-			cidr, description = aws.ToString(rule.IpRanges[0].CidrIp), aws.ToString(rule.IpRanges[0].Description)
-		} else if len(rule.Ipv6Ranges) != 0 {
-			cidr, description = aws.ToString(rule.Ipv6Ranges[0].CidrIpv6), aws.ToString(rule.Ipv6Ranges[0].Description)
-		}
-		g.GinkgoWriter.Printf("Revoked ingress rule from security group %s: %s ports %d-%d from %s (%q)\n", sgID, aws.ToString(rule.IpProtocol), aws.ToInt32(rule.FromPort), aws.ToInt32(rule.ToPort), cidr, description)
+		g.GinkgoWriter.Printf("Revoked ingress rule from security group %s: %s\n", sgID, formatIPPermission(rule))
 	}
 	if len(out.UnknownIpPermissions) != 0 {
 		g.GinkgoWriter.Printf("%d of the ingress rules were not found in security group %s\n", len(out.UnknownIpPermissions), sgID)
 	}
 	return nil
+}
+
+// formatIPPermission formats an ingress rule with a single IP range for logging.
+func formatIPPermission(rule ec2types.IpPermission) string {
+	var cidr, description string
+	if len(rule.IpRanges) != 0 {
+		cidr, description = aws.ToString(rule.IpRanges[0].CidrIp), aws.ToString(rule.IpRanges[0].Description)
+	} else if len(rule.Ipv6Ranges) != 0 {
+		cidr, description = aws.ToString(rule.Ipv6Ranges[0].CidrIpv6), aws.ToString(rule.Ipv6Ranges[0].Description)
+	}
+	return fmt.Sprintf("%s ports %d-%d from %s (%q)", aws.ToString(rule.IpProtocol), aws.ToInt32(rule.FromPort), aws.ToInt32(rule.ToPort), cidr, description)
 }
 
 // isAWSErrorCode reports whether err is (or wraps) a smithy API error with the given code.

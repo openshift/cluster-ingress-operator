@@ -122,6 +122,9 @@ var _ = g.Describe("[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurit
 			updated := []operatorv1.SecurityGroupID{operatorv1.SecurityGroupID(sgID), operatorv1.SecurityGroupID(sgID2)}
 			o.Expect(cl.updateSecurityGroups(ctx, icName, updated, false, updateTimeout)).To(o.Succeed(), "failed to update securityGroups")
 			o.Expect(cl.waitForICCondition(ctx, icName, loadBalancerProgressingConditionType, operatorv1.ConditionTrue, conditionTimeout)).To(o.Succeed())
+			// Each spec can run in its own process with its own
+			// IngressController, so record the Service being replaced.
+			nlbNames = cl.appendNLBName(ctx, nlbNames, icName)
 			o.Expect(cl.recreateLBService(ctx, icName, conditionTimeout)).To(o.Succeed(), "failed to recreate LB service")
 			nlbNames = cl.appendNLBName(ctx, nlbNames, icName)
 
@@ -131,6 +134,10 @@ var _ = g.Describe("[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurit
 		})
 
 		g.It("removes the security groups using the auto-delete-load-balancer annotation", func(ctx context.Context) {
+			// Each spec can run in its own process with its own
+			// IngressController, so record the Service being replaced.
+			o.Expect(cl.waitForLBProvisioned(ctx, icName, lbProvisionTimeout)).To(o.Succeed(), "initial LB service was not provisioned")
+			nlbNames = cl.appendNLBName(ctx, nlbNames, icName)
 			o.Expect(cl.updateSecurityGroups(ctx, icName, nil, true, updateTimeout)).To(o.Succeed(), "failed to remove securityGroups")
 
 			o.Expect(cl.waitForLBAnnotation(ctx, icName, awsLBSecurityGroupsAnnotation, false, "", annotationTimeout)).To(o.Succeed(), "security groups annotation not removed")

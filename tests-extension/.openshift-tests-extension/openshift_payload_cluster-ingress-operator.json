@@ -122,7 +122,7 @@
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
       "test/lb_security_groups.go:55",
-      "test/lb_security_groups.go:133"
+      "test/lb_security_groups.go:136"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -138,7 +138,7 @@
       "test/lb_security_groups.go:40",
       "test/lb_security_groups.go:41",
       "test/lb_security_groups.go:55",
-      "test/lb_security_groups.go:142"
+      "test/lb_security_groups.go:149"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
@@ -152,9 +152,9 @@
     "source": "openshift:payload:cluster-ingress-operator",
     "codeLocations": [
       "test/lb_security_groups.go:40",
-      "test/lb_security_groups.go:147",
       "test/lb_security_groups.go:154",
-      "test/lb_security_groups.go:191"
+      "test/lb_security_groups.go:161",
+      "test/lb_security_groups.go:198"
     ],
     "lifecycle": "blocking",
     "environmentSelector": {}
