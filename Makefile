@@ -80,6 +80,28 @@ gatewayapi-conformance:
 gatewayapi-tls-scanner-setup:
 	GATEWAYAPI_TLS_SCANNER_SETUP=1 $(GO) test -timeout 30m -count 1 -v -tags e2e -run '^TestGatewayAPITLSScannerSetup$$' ./test/e2e
 
+# Run a phase of the Gateway API Unmanaged upgrade test: setup before a cluster
+# upgrade, and verify after it.  Setup leaves Gateway API in Unmanaged mode and
+# records state in GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE for verify.  Both
+# phases expect the upgrade to reach
+# GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE.  In CI, these default to a
+# file in SHARED_DIR and to OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE, the target
+# of the upgrade step.  The test discovery check makes a phase fail instead of
+# passing without running anything if the test is renamed.
+GATEWAYAPI_UNMANAGED_UPGRADE_TEST := TestGatewayAPIUnmanagedUpgrade
+GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE ?= $(if $(SHARED_DIR),$(SHARED_DIR)/gatewayapi-unmanaged-upgrade-state.json)
+GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE ?= $(OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE)
+
+.PHONY: gatewayapi-unmanaged-upgrade-setup gatewayapi-unmanaged-upgrade-verify
+gatewayapi-unmanaged-upgrade-setup gatewayapi-unmanaged-upgrade-verify: gatewayapi-unmanaged-upgrade-%: generate
+	@test -n '$(GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE)' || { echo 'error: set GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE or SHARED_DIR' >&2; exit 1; }
+	@test -n '$(GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE)' || { echo 'error: set GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE or OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE' >&2; exit 1; }
+	(cd ./test/e2e; E2E_TEST_MAIN_SKIP_SETUP=1 $(GO) test -list '^$(GATEWAYAPI_UNMANAGED_UPGRADE_TEST)$$' -tags e2e) | grep -qx '$(GATEWAYAPI_UNMANAGED_UPGRADE_TEST)'
+	GATEWAYAPI_UNMANAGED_UPGRADE_PHASE=$* \
+	GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE='$(GATEWAYAPI_UNMANAGED_UPGRADE_STATE_FILE)' \
+	GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE='$(GATEWAYAPI_UNMANAGED_UPGRADE_TARGET_RELEASE_IMAGE)' \
+	CGO_ENABLED=1 $(GO) test -timeout 30m -count 1 -v -tags e2e -run '^$(GATEWAYAPI_UNMANAGED_UPGRADE_TEST)$$' ./test/e2e
+
 .PHONY: test-pre-release-ossm
 test-pre-release-ossm:
 	hack/test-pre-release-ossm-images.sh

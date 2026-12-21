@@ -163,6 +163,13 @@ func TestAll(t *testing.T) {
 		// (make gatewayapi-tls-scanner-setup). It intentionally leaves Gateway
 		// resources for the CI TLS scanner and must not run during normal e2e.
 		t.Run("TestGatewayAPITLSScannerSetup", TestGatewayAPITLSScannerSetup)
+		// TestGatewayAPIUnmanagedUpgrade skips unless
+		// GATEWAYAPI_UNMANAGED_UPGRADE_PHASE is set (make
+		// gatewayapi-unmanaged-upgrade-setup and make
+		// gatewayapi-unmanaged-upgrade-verify).  Its setup phase
+		// intentionally leaves Gateway API in Unmanaged mode for a
+		// subsequent upgrade and must not run during normal e2e.
+		t.Run("TestGatewayAPIUnmanagedUpgrade", TestGatewayAPIUnmanagedUpgrade)
 		t.Run("TestIngressControllerConditionsMetricAfterRestart", TestIngressControllerConditionsMetricAfterRestart)
 		// TestIngressControllerCustomEndpoints must run last because
 		// modifying Infrastructure.spec.platformSpec.aws.serviceEndpoints
