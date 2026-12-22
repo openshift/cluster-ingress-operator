@@ -36,7 +36,7 @@ const (
 	defaultGatewayAPIOperatorCatalog = "redhat-operators"
 	defaultGatewayAPIOperatorChannel = "stable"
 	defaultGatewayAPIOperatorVersion = "servicemeshoperator3.v3.3.1"
-	defaultIstioVersion              = "v1.26.8"
+	defaultIstioVersion              = "v1.26-latest"
 )
 
 type StartOptions struct {
