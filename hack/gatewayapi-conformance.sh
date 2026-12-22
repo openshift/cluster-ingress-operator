@@ -72,11 +72,17 @@ else
     GOWORK=off go mod vendor
 fi
 
-# Modify the default timeout of "MaxTimeToConsistency" to make tests pass on AWS
-# because the AWS ELB needs an extra ~60s for DNS propagation.  See
-# <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/best-practices-dns.html#DNS_change_propagation>.
-# Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s to converge to passing.
-sed -i -e '/MaxTimeToConsistency:/ s/30/360/' conformance/utils/config/timeout.go
+# Override conformance suite timeouts at run time with
+# --timeout-config-overrides, which gateway-api supports as of release-1.6.
+# - MaxTimeToConsistency (upstream default 30s) bounds how long a test retries
+#   requests until they succeed consistently.  The AWS ELB needs an extra ~60s
+#   for DNS propagation.  See
+#   <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/best-practices-dns.html#DNS_change_propagation>.
+#   Also, GRPCRouteListenerHostnameMatching tests are taking longer than 150s
+#   to converge to passing.
+# - LatestObservedGenerationSet (upstream default 60s) bounds how long a test
+#   waits for a resource's status to report its latest observedGeneration.
+TIMEOUT_CONFIG_OVERRIDES="LatestObservedGenerationSet:120;MaxTimeToConsistency:600"
 
 # SUPPORTED_FEATURES selects which conformance tests run.  A feature in this
 # list does not mean that OpenShift supports it.
@@ -176,5 +182,5 @@ go run "${SCRIPT_DIR}/gatewayapi-conformance-features/main.go" \
     --unsupported="${UNSUPPORTED_FEATURES_CSV}"
 
 echo "Start Gateway API Conformance Testing"
-go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=${SKIPPED_TESTS_CSV}" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=${OSSM_VERSION}" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES_CSV}"
+go test ./conformance -v -timeout 60m -run TestConformance -args "--gateway-class=${GATEWAYCLASS_NAME}" "--report-output=openshift.yaml" "--skip-tests=${SKIPPED_TESTS_CSV}" "--organization=Red Hat" "--project=Openshift Service Mesh" "--version=${OSSM_VERSION}" "--url=https://www.redhat.com/en/technologies/cloud-computing/openshift/container-platform" "--contact=https://github.com/openshift/cluster-ingress-operator" "--conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP" "--supported-features=${SUPPORTED_FEATURES_CSV}" "--timeout-config-overrides=${TIMEOUT_CONFIG_OVERRIDES}"
 cat conformance/openshift.yaml
