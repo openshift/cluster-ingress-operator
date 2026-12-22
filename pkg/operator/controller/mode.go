@@ -21,11 +21,11 @@ import (
 
 var modeLog = logf.Logger.WithName("mode")
 
-// SailUninstaller provides the ability to uninstall the CIO-managed Istio
+// IstioUninstaller provides the ability to uninstall the CIO-managed Istio
 // instance. The gatewayapi controller uses this interface to trigger Sail
 // uninstall when transitioning to Unmanaged mode.
-type SailUninstaller interface {
-	UninstallSail(ctx context.Context) error
+type IstioUninstaller interface {
+	UninstallIstio(ctx context.Context) error
 }
 
 // IngressWakeUpMapper returns a handler.MapFunc that lists objects from

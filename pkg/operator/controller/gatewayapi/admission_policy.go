@@ -67,8 +67,8 @@ func (r *reconciler) reconcileAdmissionPolicyTransition(ctx context.Context, sna
 	// Step 1: Stop Istio (Sail uninstall) before removing VAP.
 	// Per the EP ordering, Sail must be torn down first so that
 	// no Istio workloads remain when the admission policy is removed.
-	if r.config.SailUninstaller != nil {
-		if err := r.config.SailUninstaller.UninstallSail(ctx); err != nil {
+	if r.config.IstioUninstaller != nil {
+		if err := r.config.IstioUninstaller.UninstallIstio(ctx); err != nil {
 			return fmt.Errorf("cannot complete transition to Unmanaged, Sail uninstall failed: %w", err)
 		}
 	}
