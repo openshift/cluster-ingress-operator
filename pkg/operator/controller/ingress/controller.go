@@ -297,13 +297,12 @@ func hasName(name string) func(o client.Object) bool {
 
 // Config holds all the things necessary for the controller to run.
 type Config struct {
-	Namespace                   string
-	IngressControllerImage      string
-	HAProxyImages               map[operatorv1.HAProxyVersion]string
-	DefaultHAProxyVersion       operatorv1.HAProxyVersion
-	DeprecatedHAProxyVersion    []string
-	IngressControllerDCMEnabled bool
-	FeatureMultiHAProxyEnabled  bool
+	Namespace                  string
+	IngressControllerImage     string
+	HAProxyImages              map[operatorv1.HAProxyVersion]string
+	DefaultHAProxyVersion      operatorv1.HAProxyVersion
+	DeprecatedHAProxyVersion   []string
+	FeatureMultiHAProxyEnabled bool
 	// ControlPlaneTopology is used to register the Node watch only for
 	// external-control-plane clusters, where guest nodes may join after the
 	// ingress operator starts.
