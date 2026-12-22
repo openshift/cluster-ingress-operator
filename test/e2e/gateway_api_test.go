@@ -153,6 +153,7 @@ func TestGatewayAPI(t *testing.T) {
 	t.Run("testGatewayAPIInternalLoadBalancer", testGatewayAPIInternalLoadBalancer)
 	t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
 	t.Run("testGatewayAPIRBAC", testGatewayAPIRBAC)
+	t.Run("testGatewayAPITCPRoute", testGatewayAPITCPRoute)
 	t.Run("testGatewayAPIListenerSetSupport", testGatewayAPIListenerSetSupport)
 	t.Run("testGatewayAPIListenerSetAllowedListeners", testGatewayAPIListenerSetAllowedListeners)
 	t.Run("testGatewayAPIListenerSetAllowedRoutes", testGatewayAPIListenerSetAllowedRoutes)
@@ -743,6 +744,111 @@ func testGatewayAPIRBAC(t *testing.T) {
 			}
 		}
 	}
+}
+
+// testGatewayAPITCPRoute tests OpenShift-specific TCPRoute scenarios: status conditions
+// set by the Istio-based controller, cross-namespace backend access controlled by
+// ReferenceGrant, and proper error reporting for invalid backend references.
+func testGatewayAPITCPRoute(t *testing.T) {
+	gatewayClass, err := assertGatewayClassSuccessful(t, operatorcontroller.OpenShiftDefaultGatewayClassName)
+	if err != nil {
+		t.Fatalf("failed to get openshift-default GatewayClass: %v", err)
+	}
+
+	// Create a shared namespace for TCPRoutes; each subtest cleans up its own
+	// TCPRoute so routes do not contend on the shared TCP listener across subtests.
+	routeNS := createNamespace(t, names.SimpleNameGenerator.GenerateName("test-tcproute-"))
+
+	const tcpPort = gatewayapiv1.PortNumber(9001)
+
+	gwName := names.SimpleNameGenerator.GenerateName("tcp-gateway-")
+	gwHostname := fmt.Sprintf("%s.gwapi.%s", gwName, dnsConfig.Spec.BaseDomain)
+	gateway := buildTCPGatewayWithListener(gwName, operatorcontroller.DefaultOperandNamespace, gatewayClass.Name, gwHostname, tcpPort)
+	if err := createWithRetryOnError(t, t.Context(), gateway, DefaultRetryTimeout); err != nil {
+		t.Fatalf("failed to create TCP Gateway %s: %v", gwName, err)
+	}
+	t.Cleanup(func() { deleteWithRetryOnError(t, context.Background(), gateway, DefaultRetryTimeout) })
+
+	if _, err := assertGatewaySuccessful(t, operatorcontroller.DefaultOperandNamespace, gwName); err != nil {
+		t.Fatalf("TCP Gateway %s did not become ready: %v", gwName, err)
+	}
+
+	gwNN := types.NamespacedName{Name: gwName, Namespace: operatorcontroller.DefaultOperandNamespace}
+
+	t.Run("TCPRoute with valid backend is Accepted and ResolvedRefs=True", func(t *testing.T) {
+		echoRS := buildEchoReplicaSet("tcp-echo", routeNS.Name)
+		if err := createWithRetryOnError(t, t.Context(), echoRS, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create echo ReplicaSet: %v", err)
+		}
+		if err := waitForReplicaSetReady(t, kclient, echoRS, DefaultRetryTimeout); err != nil {
+			t.Fatalf("echo ReplicaSet never became ready: %v", err)
+		}
+		echoSvc := buildEchoService(echoRS.Name, routeNS.Name, echoRS.Spec.Template.Labels)
+		if err := createWithRetryOnError(t, t.Context(), echoSvc, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create echo Service: %v", err)
+		}
+
+		routeName := names.SimpleNameGenerator.GenerateName("tcp-route-valid-")
+		route := buildTCPRoute(routeName, routeNS.Name, gwName, operatorcontroller.DefaultOperandNamespace, echoSvc.Name, routeNS.Name, echoSvc.Spec.Ports[0].Port)
+		if err := createWithRetryOnError(t, t.Context(), route, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create TCPRoute: %v", err)
+		}
+		t.Cleanup(func() { deleteWithRetryOnError(t, context.Background(), route, DefaultRetryTimeout) })
+		routeNN := types.NamespacedName{Name: routeName, Namespace: routeNS.Name}
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionAccepted), metav1.ConditionTrue, "")
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionResolvedRefs), metav1.ConditionTrue, "")
+
+		if isDNSManagementSupported(t) {
+			dnsRecordName := operatorcontroller.GatewayDNSRecordName(gateway, gwHostname+".")
+			require.NoError(t, assertDNSRecord(t, dnsRecordName), "failed to ensure DNSRecord for TCP Gateway")
+			assertTCPEchoTraffic(t, gwHostname, int(tcpPort), 5*time.Minute)
+		} else {
+			t.Logf("skipping test of TCPRoute traffic, no DNS management")
+		}
+	})
+
+	t.Run("TCPRoute with nonexistent backend has ResolvedRefs=False and reason BackendNotFound", func(t *testing.T) {
+		routeName := names.SimpleNameGenerator.GenerateName("tcp-route-missing-backend-")
+		route := buildTCPRoute(routeName, routeNS.Name, gwName, operatorcontroller.DefaultOperandNamespace, "nonexistent-service", routeNS.Name, 8080)
+		if err := createWithRetryOnError(t, t.Context(), route, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create TCPRoute: %v", err)
+		}
+		t.Cleanup(func() { deleteWithRetryOnError(t, context.Background(), route, DefaultRetryTimeout) })
+		routeNN := types.NamespacedName{Name: routeName, Namespace: routeNS.Name}
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionAccepted), metav1.ConditionTrue, "")
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionResolvedRefs), metav1.ConditionFalse, string(gatewayapiv1.RouteReasonBackendNotFound))
+	})
+
+	t.Run("TCPRoute cross-namespace backend is blocked without ReferenceGrant and allowed with one", func(t *testing.T) {
+		backendNS := createNamespace(t, names.SimpleNameGenerator.GenerateName("test-tcproute-backend-"))
+
+		backendSvc := buildEchoService("cross-ns-echo", backendNS.Name, map[string]string{"app": "cross-ns-echo"})
+		if err := createWithRetryOnError(t, t.Context(), backendSvc, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create backend Service: %v", err)
+		}
+
+		// Create a TCPRoute in routeNS referencing a backend in backendNS with no ReferenceGrant.
+		routeName := names.SimpleNameGenerator.GenerateName("tcp-route-cross-ns-")
+		route := buildTCPRoute(routeName, routeNS.Name, gwName, operatorcontroller.DefaultOperandNamespace, backendSvc.Name, backendNS.Name, backendSvc.Spec.Ports[0].Port)
+		if err := createWithRetryOnError(t, t.Context(), route, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create cross-namespace TCPRoute: %v", err)
+		}
+		t.Cleanup(func() { deleteWithRetryOnError(t, context.Background(), route, DefaultRetryTimeout) })
+		routeNN := types.NamespacedName{Name: routeName, Namespace: routeNS.Name}
+
+		t.Log("Verifying TCPRoute is Accepted but ResolvedRefs=False (RefNotPermitted) without a ReferenceGrant...")
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionAccepted), metav1.ConditionTrue, "")
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionResolvedRefs), metav1.ConditionFalse, string(gatewayapiv1.RouteReasonRefNotPermitted))
+
+		// Create a ReferenceGrant in backendNS permitting TCPRoute from routeNS.
+		refGrant := buildReferenceGrant("tcp-cross-ns-grant", routeNS.Name, "TCPRoute", backendNS.Name)
+		if err := createWithRetryOnError(t, t.Context(), refGrant, DefaultRetryTimeout); err != nil {
+			t.Fatalf("failed to create ReferenceGrant: %v", err)
+		}
+
+		t.Log("Verifying TCPRoute ResolvedRefs becomes True after ReferenceGrant is created...")
+		assertTCPRouteCondition(t, routeNN, gwNN, string(gatewayapiv1.RouteConditionResolvedRefs), metav1.ConditionTrue, "")
+	})
 }
 
 func testGatewayAPIDNS(t *testing.T) {
