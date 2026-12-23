@@ -1311,6 +1311,47 @@ func Test_validateTLSSecurityProfileFIPS(t *testing.T) {
 	}
 }
 
+// Test_validateTLSSecurityProfileInheritedCustom verifies that custom profile
+// validation uses the effective profile inherited from the APIServer config.
+func Test_validateTLSSecurityProfileInheritedCustom(t *testing.T) {
+	testCases := []struct {
+		description string
+		profile     *configv1.TLSSecurityProfile
+		expectError bool
+	}{
+		{
+			description: "inherited custom profile with empty ciphers and minimum TLS 1.3 is accepted",
+			profile: &configv1.TLSSecurityProfile{
+				Type: configv1.TLSProfileCustomType,
+				Custom: &configv1.CustomTLSProfile{
+					TLSProfileSpec: configv1.TLSProfileSpec{
+						Ciphers:       []string{},
+						MinTLSVersion: configv1.VersionTLS13,
+					},
+				},
+			},
+			expectError: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			apiConfig := &configv1.APIServer{
+				Spec: configv1.APIServerSpec{
+					TLSSecurityProfile: tc.profile,
+				},
+			}
+			err := validateTLSSecurityProfile(&operatorv1.IngressController{}, apiConfig)
+			if tc.expectError && err == nil {
+				t.Error("expected error for invalid inherited custom profile, got nil")
+			}
+			if !tc.expectError && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func Test_tlsProfileSpecForIngressController(t *testing.T) {
 	testCases := []struct {
 		description  string
