@@ -56,8 +56,8 @@ To edit an existing ingress controller:
 $ oc edit --namespace=openshift-ingress-operator ingresscontroller/<name>
 ```
 
-**Important:** Updating an ingress controller may lead to disruption for public
-facing network connections as a new ingress controller revision may be rolled
+**Important:** Updating an ingress controller may lead to disruption for
+public-facing network connections as a new ingress controller revision may be rolled
 out.
 
 Refer to the [ingresscontroller API](https://github.com/openshift/api/blob/master/operator/v1/types_ingress.go) for full details on defaults and
