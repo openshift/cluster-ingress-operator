@@ -81,8 +81,7 @@ func (r *reconciler) syncIngressControllerStatus(ic *operatorv1.IngressControlle
 	if err != nil {
 		return fmt.Errorf("deployment has invalid spec.selector: %v", err), updatedIc
 	}
-	waitingForNodes := shouldWaitForNodes(ic, deployment, controlPlaneTopology, nodes)
-	wasWaitingForNodes := ingressControllerWasWaitingForNodes(ic)
+	waitingForNodes, wasWaitingForNodes := evaluateNodeWait(ic, deployment, controlPlaneTopology, nodes)
 
 	secret := &corev1.Secret{}
 	secretName := controller.RouterEffectiveDefaultCertificateSecretName(ic, deployment.Namespace)
@@ -687,37 +686,31 @@ func computeDeploymentRollingOutReason(deployment *appsv1.Deployment) string {
 	return ReasonDeploymentRollingOut
 }
 
-// shouldWaitForNodes reports whether an external-control-plane cluster is
-// still waiting for its first ready node that can run the router deployment.
-// The Available condition reason is used to remember that this is initial
-// startup, so a later loss of all nodes is still reported as an outage.
-func shouldWaitForNodes(ic *operatorv1.IngressController, deployment *appsv1.Deployment, controlPlaneTopology configv1.TopologyMode, nodes *corev1.NodeList) bool {
+// evaluateNodeWait evaluates, in one pass, whether an external-control-plane
+// cluster is still waiting for its first ready node that can run the router
+// deployment, and whether the previous status recorded that wait. waiting
+// drives the startup exception for Degraded evaluation and the Available
+// condition marker; the transition from wasWaiting to no longer waiting resets
+// the startup grace timers. The Available condition reason is used to remember
+// that this is initial startup, so a later loss of all nodes is still reported
+// as an outage.
+func evaluateNodeWait(ic *operatorv1.IngressController, deployment *appsv1.Deployment, controlPlaneTopology configv1.TopologyMode, nodes *corev1.NodeList) (waiting, wasWaiting bool) {
+	availableCondition, found := findOperatorCondition(ic.Status.Conditions, operatorv1.IngressControllerAvailableConditionType)
+	wasWaiting = found && availableCondition.Status == operatorv1.ConditionFalse && availableCondition.Reason == ReasonAwaitingNodes
 	if controlPlaneTopology != configv1.ExternalTopologyMode {
-		return false
+		return false, wasWaiting
 	}
 	// Preserve the startup exception when the Node list is temporarily
 	// unavailable. A previously recorded AwaitingNodes state is the only case
 	// where an unknown Node state should continue suppressing startup checks.
 	if nodes == nil {
-		return ingressControllerWasWaitingForNodes(ic)
+		return wasWaiting, wasWaiting
 	}
 	if hasReadyNodeForDeployment(deployment, nodes.Items) {
-		return false
+		return false, wasWaiting
 	}
-
-	availableCondition, found := findOperatorCondition(ic.Status.Conditions, operatorv1.IngressControllerAvailableConditionType)
-	if !found {
-		return true
-	}
-
-	return availableCondition.Status == operatorv1.ConditionFalse && availableCondition.Reason == ReasonAwaitingNodes
-}
-
-// ingressControllerWasWaitingForNodes reports whether the previous status
-// recorded the initial external-control-plane node wait.
-func ingressControllerWasWaitingForNodes(ic *operatorv1.IngressController) bool {
-	availableCondition, found := findOperatorCondition(ic.Status.Conditions, operatorv1.IngressControllerAvailableConditionType)
-	return found && availableCondition.Status == operatorv1.ConditionFalse && availableCondition.Reason == ReasonAwaitingNodes
+	waiting = !found || wasWaiting
+	return waiting, wasWaiting
 }
 
 // resetIngressStartupConditionTransitionTimes starts fresh grace periods for
