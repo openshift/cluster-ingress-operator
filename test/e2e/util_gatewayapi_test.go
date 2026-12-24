@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -18,7 +19,10 @@ import (
 	"time"
 
 	sailv1 "github.com/istio-ecosystem/sail-operator/api/v1"
+	configv1 "github.com/openshift/api/config/v1"
+	operatorv1 "github.com/openshift/api/operator/v1"
 	v1 "github.com/openshift/api/operatoringress/v1"
+	operatorclient "github.com/openshift/cluster-ingress-operator/pkg/operator/client"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	util "github.com/openshift/cluster-ingress-operator/pkg/util"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
@@ -33,6 +37,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,8 +45,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -96,7 +104,7 @@ func assertCRDExists(t *testing.T, crdname string) ([]string, error) {
 }
 
 // deleteExistingCRD deletes if the CRD of the given name exists and returns an error if not.
-func deleteExistingCRD(t *testing.T, crdName string) error {
+func deleteExistingCRD(t *testing.T, crdClient client.Client, crdName string) error {
 	t.Helper()
 	crd := &apiextensionsv1.CustomResourceDefinition{}
 	newCRD := &apiextensionsv1.CustomResourceDefinition{}
@@ -114,7 +122,7 @@ func deleteExistingCRD(t *testing.T, crdName string) error {
 		return err
 	}
 	// deleting CRD.
-	err = kclient.Delete(context.Background(), crd)
+	err = crdClient.Delete(context.Background(), crd)
 	if err != nil {
 		t.Errorf("failed to delete crd %s: %v", name, err)
 		return err
@@ -269,6 +277,630 @@ func createGatewayWithListeners(t *testing.T, gatewayClass *gatewayapiv1.Gateway
 	return gateway, nil
 }
 
+func labelNamespace(t *testing.T, namespace *corev1.Namespace, labels map[string]string) {
+	t.Helper()
+	original := namespace.DeepCopy()
+	if namespace.Labels == nil {
+		namespace.Labels = map[string]string{}
+	}
+	for key, value := range labels {
+		namespace.Labels[key] = value
+	}
+	if err := kclient.Patch(context.Background(), namespace, client.MergeFrom(original)); err != nil {
+		t.Fatalf("Failed to label namespace %s: %v", namespace.Name, err)
+	}
+}
+
+func createListenerSetGateway(t *testing.T, gatewayClass *gatewayapiv1.GatewayClass, name string, allowedListeners *gatewayapiv1.AllowedListeners) *gatewayapiv1.Gateway {
+	t.Helper()
+	gateway := &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: operatorcontroller.DefaultOperandNamespace,
+		},
+		Spec: gatewayapiv1.GatewaySpec{
+			GatewayClassName: gatewayapiv1.ObjectName(gatewayClass.Name),
+			AllowedListeners: allowedListeners,
+			Listeners: []gatewayapiv1.Listener{{
+				Name:     "http",
+				Hostname: ptr.To(gatewayapiv1.Hostname(fmt.Sprintf("*.%s.gwapi.%s", name, dnsConfig.Spec.BaseDomain))),
+				Port:     80,
+				Protocol: "HTTP",
+			}},
+		},
+	}
+	if err := createWithRetryOnError(t, context.Background(), gateway, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create gateway %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		if err := kclient.Delete(context.Background(), gateway); err != nil && !kerrors.IsNotFound(err) {
+			t.Logf("Failed to delete gateway %v: %v", name, err)
+		}
+	})
+	if _, err := assertGatewaySuccessful(t, operatorcontroller.DefaultOperandNamespace, name); err != nil {
+		t.Fatalf("Failed to program gateway %s: %v", name, err)
+	}
+	return gateway
+}
+
+func buildListenerSet(gateway *gatewayapiv1.Gateway, namespace, name, hostname, secretName, listenerName string, allowedRoutes *gatewayapiv1.AllowedRoutes) *gatewayapiv1.ListenerSet {
+	return buildListenerSetWithListeners(gateway, namespace, name, []gatewayapiv1.ListenerEntry{
+		buildHTTPSListenerEntry(listenerName, hostname, secretName, 443, allowedRoutes),
+	})
+}
+
+func buildListenerSetWithListeners(gateway *gatewayapiv1.Gateway, namespace, name string, listeners []gatewayapiv1.ListenerEntry) *gatewayapiv1.ListenerSet {
+	return &gatewayapiv1.ListenerSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayapiv1.ListenerSetSpec{
+			ParentRef: gatewayapiv1.ParentGatewayReference{
+				Name:      gatewayapiv1.ObjectName(gateway.Name),
+				Namespace: ptr.To(gatewayapiv1.Namespace(gateway.Namespace)),
+			},
+			Listeners: listeners,
+		},
+	}
+}
+
+func buildHTTPListenerEntry(name, hostname string, port gatewayapiv1.PortNumber) gatewayapiv1.ListenerEntry {
+	return gatewayapiv1.ListenerEntry{
+		Name:     gatewayapiv1.SectionName(name),
+		Hostname: ptr.To(gatewayapiv1.Hostname(hostname)),
+		Port:     port,
+		Protocol: gatewayapiv1.HTTPProtocolType,
+	}
+}
+
+func buildHTTPSListenerEntry(name, hostname, secretName string, port gatewayapiv1.PortNumber, allowedRoutes *gatewayapiv1.AllowedRoutes) gatewayapiv1.ListenerEntry {
+	return gatewayapiv1.ListenerEntry{
+		Name:          gatewayapiv1.SectionName(name),
+		Hostname:      ptr.To(gatewayapiv1.Hostname(hostname)),
+		Port:          port,
+		Protocol:      gatewayapiv1.HTTPSProtocolType,
+		AllowedRoutes: allowedRoutes,
+		TLS: &gatewayapiv1.ListenerTLSConfig{
+			Mode: ptr.To(gatewayapiv1.TLSModeTerminate),
+			CertificateRefs: []gatewayapiv1.SecretObjectReference{{
+				Name: gatewayapiv1.ObjectName(secretName),
+			}},
+		},
+	}
+}
+
+func createListenerSet(t *testing.T, gateway *gatewayapiv1.Gateway, namespace, name, hostname, secretName, listenerName string, allowedRoutes *gatewayapiv1.AllowedRoutes) *gatewayapiv1.ListenerSet {
+	t.Helper()
+	listenerSet := buildListenerSet(gateway, namespace, name, hostname, secretName, listenerName, allowedRoutes)
+	return createListenerSetObject(t, listenerSet)
+}
+
+func createListenerSetWithListeners(t *testing.T, gateway *gatewayapiv1.Gateway, namespace, name string, listeners []gatewayapiv1.ListenerEntry) *gatewayapiv1.ListenerSet {
+	t.Helper()
+	listenerSet := buildListenerSetWithListeners(gateway, namespace, name, listeners)
+	return createListenerSetObject(t, listenerSet)
+}
+
+func createListenerSetObject(t *testing.T, listenerSet *gatewayapiv1.ListenerSet) *gatewayapiv1.ListenerSet {
+	t.Helper()
+	if err := createWithRetryOnError(t, context.Background(), listenerSet, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create ListenerSet %s/%s: %v", listenerSet.Namespace, listenerSet.Name, err)
+	}
+	t.Cleanup(func() {
+		if err := kclient.Delete(context.Background(), listenerSet); err != nil && !kerrors.IsNotFound(err) {
+			t.Logf("Failed to delete ListenerSet %v: %v", listenerSet.Name, err)
+		}
+	})
+	return listenerSet
+}
+
+func assertListenerSetConflictedReason(t *testing.T, listenerSet *gatewayapiv1.ListenerSet, listenerName gatewayapiv1.SectionName, reason gatewayapiv1.ListenerEntryConditionReason) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: listenerSet.Namespace, Name: listenerSet.Name}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, nsName, listenerSet); err != nil {
+			t.Logf("Failed to get ListenerSet %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		for _, listenerStatus := range listenerSet.Status.Listeners {
+			if listenerStatus.Name != listenerName {
+				continue
+			}
+			condition := meta.FindStatusCondition(listenerStatus.Conditions, string(gatewayapiv1.ListenerEntryConditionConflicted))
+			if condition == nil {
+				continue
+			}
+			if condition.Status == metav1.ConditionTrue && condition.Reason == string(reason) {
+				return true, nil
+			}
+		}
+		t.Logf("ListenerSet %v listener %q has no Conflicted=True condition with reason %q yet; status: %+v", nsName, listenerName, reason, listenerSet.Status.Listeners)
+		return false, nil
+	}); err != nil {
+		t.Fatalf("ListenerSet %v listener %q did not report Conflicted=True with reason %q: %v", nsName, listenerName, reason, err)
+	}
+}
+
+func assertListenerSetNotConflicted(t *testing.T, listenerSet *gatewayapiv1.ListenerSet, listenerName gatewayapiv1.SectionName) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: listenerSet.Namespace, Name: listenerSet.Name}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, nsName, listenerSet); err != nil {
+			t.Logf("Failed to get ListenerSet %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		for _, listenerStatus := range listenerSet.Status.Listeners {
+			if listenerStatus.Name != listenerName {
+				continue
+			}
+			condition := meta.FindStatusCondition(listenerStatus.Conditions, string(gatewayapiv1.ListenerEntryConditionConflicted))
+			if condition == nil {
+				continue
+			}
+			if condition.Status == metav1.ConditionFalse && condition.Reason == string(gatewayapiv1.ListenerReasonNoConflicts) {
+				return true, nil
+			}
+		}
+		t.Logf("ListenerSet %v listener %q has no Conflicted=False condition with reason %q yet; status: %+v", nsName, listenerName, gatewayapiv1.ListenerReasonNoConflicts, listenerSet.Status.Listeners)
+		return false, nil
+	}); err != nil {
+		t.Fatalf("ListenerSet %v listener %q did not report Conflicted=False with reason %q: %v", nsName, listenerName, gatewayapiv1.ListenerReasonNoConflicts, err)
+	}
+}
+
+func assertListenerSetStatus(t *testing.T, listenerSet *gatewayapiv1.ListenerSet, expected bool) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: listenerSet.Namespace, Name: listenerSet.Name}
+	if err := wait.PollUntilContextTimeout(context.Background(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, nsName, listenerSet); err != nil {
+			t.Logf("Failed to get ListenerSet %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		acceptedCondition := meta.FindStatusCondition(listenerSet.Status.Conditions, string(gatewayapiv1.ListenerSetConditionAccepted))
+		programmedCondition := meta.FindStatusCondition(listenerSet.Status.Conditions, string(gatewayapiv1.ListenerSetConditionProgrammed))
+		if acceptedCondition == nil || programmedCondition == nil {
+			t.Logf("ListenerSet %v does not yet have Accepted and Programmed conditions; status: %+v", nsName, listenerSet.Status.Conditions)
+			return false, nil
+		}
+		acceptedStatus := acceptedCondition.Status
+		programmedStatus := programmedCondition.Status
+		// ConditionUnknown is not rejection; keep polling for a final status.
+		if !conditionStatusesMatchExpected(expected, acceptedStatus, programmedStatus) {
+			t.Logf("ListenerSet %v accepted=%v programmed=%v; want both %v", nsName, acceptedStatus, programmedStatus, conditionStatusForExpected(expected))
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ListenerSet %v did not reach accepted=%v: %v", nsName, expected, err)
+	}
+}
+
+func createListenerSetBackend(t *testing.T, namespace, name string) {
+	t.Helper()
+	echoReplicaSet := buildEchoReplicaSet(name, namespace)
+	if err := createWithRetryOnError(t, context.Background(), echoReplicaSet, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create backend ReplicaSet in %s: %v", namespace, err)
+	}
+	echoService := buildEchoService(echoReplicaSet.Name, namespace, echoReplicaSet.Spec.Template.Labels)
+	if err := createWithRetryOnError(t, context.Background(), echoService, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create backend Service in %s: %v", namespace, err)
+	}
+}
+
+func createListenerSetTLSBackend(t *testing.T, namespace, name, secretName string) {
+	t.Helper()
+	podLabels := map[string]string{"app": name, "type": "test-pod"}
+	backend := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels:    podLabels,
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyAlways,
+			Containers: []corev1.Container{{
+				Name:    "tls",
+				Image:   "image-registry.openshift-image-registry.svc:5000/openshift/tools:latest",
+				Command: []string{"/usr/bin/openssl"},
+				Args: []string{
+					"s_server",
+					"-accept", "8443",
+					"-cert", "/certs/tls.crt",
+					"-key", "/certs/tls.key",
+					"-www",
+				},
+				Ports: []corev1.ContainerPort{{
+					Name:          "tls",
+					ContainerPort: 8443,
+					Protocol:      corev1.ProtocolTCP,
+				}},
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						TCPSocket: &corev1.TCPSocketAction{
+							Port: intstr.FromInt(8443),
+						},
+					},
+					PeriodSeconds:    1,
+					FailureThreshold: 30,
+				},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities: &corev1.Capabilities{
+						Drop: []corev1.Capability{"ALL"},
+					},
+					RunAsNonRoot: ptr.To(true),
+					SeccompProfile: &corev1.SeccompProfile{
+						Type: corev1.SeccompProfileTypeRuntimeDefault,
+					},
+				},
+				VolumeMounts: []corev1.VolumeMount{{
+					Name:      "certs",
+					MountPath: "/certs",
+					ReadOnly:  true,
+				}},
+			}},
+			Volumes: []corev1.Volume{{
+				Name: "certs",
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{
+						SecretName: secretName,
+					},
+				},
+			}},
+		},
+	}
+	if err := createWithRetryOnError(t, context.Background(), backend, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create TLS backend Pod in %s: %v", namespace, err)
+	}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: corev1.ServiceSpec{
+			Ports: []corev1.ServicePort{{
+				Name:     "tls",
+				Port:     8443,
+				Protocol: corev1.ProtocolTCP,
+			}},
+			Selector: podLabels,
+		},
+	}
+	if err := createWithRetryOnError(t, context.Background(), service, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create TLS backend Service in %s: %v", namespace, err)
+	}
+	if err := waitForPodReady(t, kclient, backend, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to wait for TLS backend Pod in %s: %v", namespace, err)
+	}
+}
+
+func buildListenerSetTLSRoute(routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName string) *gatewayapiv1.TLSRoute {
+	parentGroup := gatewayapiv1.Group("gateway.networking.k8s.io")
+	parentKind := gatewayapiv1.Kind("ListenerSet")
+	parentNamespace := gatewayapiv1.Namespace(listenerSetNamespace)
+	parentSectionName := gatewayapiv1.SectionName(listenerName)
+	return &gatewayapiv1.TLSRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      routeName,
+			Namespace: routeNamespace,
+		},
+		Spec: gatewayapiv1.TLSRouteSpec{
+			CommonRouteSpec: gatewayapiv1.CommonRouteSpec{
+				ParentRefs: []gatewayapiv1.ParentReference{{
+					Group:       &parentGroup,
+					Kind:        &parentKind,
+					Namespace:   &parentNamespace,
+					Name:        gatewayapiv1.ObjectName(listenerSetName),
+					SectionName: &parentSectionName,
+				}},
+			},
+			Hostnames: []gatewayapiv1.Hostname{gatewayapiv1.Hostname(hostname)},
+			Rules: []gatewayapiv1.TLSRouteRule{{
+				BackendRefs: []gatewayapiv1.BackendRef{{
+					BackendObjectReference: gatewayapiv1.BackendObjectReference{
+						Name: gatewayapiv1.ObjectName(backendName),
+						Port: ptr.To(gatewayapiv1.PortNumber(8443)),
+					},
+				}},
+			}},
+		},
+	}
+}
+
+func createListenerSetTLSRoute(t *testing.T, routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName string) *gatewayapiv1.TLSRoute {
+	t.Helper()
+	tlsRoute := buildListenerSetTLSRoute(routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName)
+	if err := createWithRetryOnError(t, context.Background(), tlsRoute, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create TLSRoute attached to ListenerSet: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := kclient.Delete(context.Background(), tlsRoute); err != nil && !kerrors.IsNotFound(err) {
+			t.Logf("Failed to delete TLSRoute %v: %v", routeName, err)
+		}
+	})
+	return tlsRoute
+}
+
+func assertListenerSetTLSRouteAccepted(t *testing.T, tlsRoute *gatewayapiv1.TLSRoute, listenerSetName string) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: tlsRoute.Namespace, Name: tlsRoute.Name}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, nsName, tlsRoute); err != nil {
+			t.Logf("Failed to get TLSRoute %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		if len(tlsRoute.Status.Parents) == 0 {
+			t.Logf("TLSRoute %v has no parent status yet", nsName)
+			return false, nil
+		}
+		parent := tlsRoute.Status.Parents[0]
+		if parent.ParentRef.Name != gatewayapiv1.ObjectName(listenerSetName) {
+			t.Logf("TLSRoute %v attached to unexpected parent %v", nsName, parent.ParentRef.Name)
+			return false, nil
+		}
+		acceptedCondition := meta.FindStatusCondition(parent.Conditions, string(gatewayapiv1.RouteConditionAccepted))
+		resolvedRefsCondition := meta.FindStatusCondition(parent.Conditions, string(gatewayapiv1.RouteConditionResolvedRefs))
+		if acceptedCondition == nil || resolvedRefsCondition == nil {
+			t.Logf("TLSRoute %v does not yet have Accepted and ResolvedRefs conditions; status: %+v", nsName, tlsRoute.Status)
+			return false, nil
+		}
+		if acceptedCondition.Status != metav1.ConditionTrue || resolvedRefsCondition.Status != metav1.ConditionTrue {
+			t.Logf("TLSRoute %v accepted=%v resolvedRefs=%v; want both True", nsName, acceptedCondition.Status, resolvedRefsCondition.Status)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("TLSRoute %v did not become accepted with resolved references: %v", nsName, err)
+	}
+}
+
+func buildListenerSetHTTPRoute(routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName string) *gatewayapiv1.HTTPRoute {
+	parentGroup := gatewayapiv1.Group("gateway.networking.k8s.io")
+	parentKind := gatewayapiv1.Kind("ListenerSet")
+	parentNamespace := gatewayapiv1.Namespace(listenerSetNamespace)
+	parentSectionName := gatewayapiv1.SectionName(listenerName)
+	return &gatewayapiv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      routeName,
+			Namespace: routeNamespace,
+		},
+		Spec: gatewayapiv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayapiv1.CommonRouteSpec{
+				ParentRefs: []gatewayapiv1.ParentReference{{
+					Group:       &parentGroup,
+					Kind:        &parentKind,
+					Namespace:   &parentNamespace,
+					Name:        gatewayapiv1.ObjectName(listenerSetName),
+					SectionName: &parentSectionName,
+				}},
+			},
+			Hostnames: []gatewayapiv1.Hostname{gatewayapiv1.Hostname(hostname)},
+			Rules: []gatewayapiv1.HTTPRouteRule{{
+				BackendRefs: []gatewayapiv1.HTTPBackendRef{{
+					BackendRef: gatewayapiv1.BackendRef{
+						BackendObjectReference: gatewayapiv1.BackendObjectReference{
+							Name: gatewayapiv1.ObjectName(backendName),
+							Port: ptr.To(gatewayapiv1.PortNumber(80)),
+						},
+					},
+				}},
+			}},
+		},
+	}
+}
+
+func createListenerSetHTTPRoute(t *testing.T, routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName string) *gatewayapiv1.HTTPRoute {
+	t.Helper()
+	httpRoute := buildListenerSetHTTPRoute(routeName, routeNamespace, listenerSetName, listenerSetNamespace, hostname, backendName, listenerName)
+	if err := createWithRetryOnError(t, context.Background(), httpRoute, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create HTTPRoute attached to ListenerSet: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := kclient.Delete(context.Background(), httpRoute); err != nil && !kerrors.IsNotFound(err) {
+			t.Logf("Failed to delete HTTPRoute %v: %v", routeName, err)
+		}
+	})
+	return httpRoute
+}
+
+func assertListenerSetHTTPRouteAccepted(t *testing.T, httpRoute *gatewayapiv1.HTTPRoute, listenerSetName string, accepted bool) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: httpRoute.Namespace, Name: httpRoute.Name}
+	if err := wait.PollUntilContextTimeout(context.Background(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, nsName, httpRoute); err != nil {
+			t.Logf("Failed to get HTTPRoute %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		if len(httpRoute.Status.Parents) == 0 {
+			t.Logf("HTTPRoute %v has no parent status yet", nsName)
+			return false, nil
+		}
+		parent := httpRoute.Status.Parents[0]
+		if parent.ParentRef.Name != gatewayapiv1.ObjectName(listenerSetName) {
+			t.Logf("HTTPRoute %v attached to unexpected parent %v", nsName, parent.ParentRef.Name)
+			return false, nil
+		}
+		acceptedCondition := meta.FindStatusCondition(parent.Conditions, string(gatewayapiv1.RouteConditionAccepted))
+		if acceptedCondition == nil {
+			t.Logf("HTTPRoute %v has no Accepted condition yet", nsName)
+			return false, nil
+		}
+		acceptedStatus := acceptedCondition.Status
+		// ConditionUnknown is not rejection; keep polling for a final status.
+		if !conditionStatusesMatchExpected(accepted, acceptedStatus) {
+			t.Logf("HTTPRoute %v accepted=%v; want %v", nsName, acceptedStatus, conditionStatusForExpected(accepted))
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("HTTPRoute %v did not reach accepted=%v: %v", nsName, accepted, err)
+	}
+}
+
+func conditionStatusesMatchExpected(expected bool, statuses ...metav1.ConditionStatus) bool {
+	for _, status := range statuses {
+		if expected {
+			if status != metav1.ConditionTrue {
+				return false
+			}
+			continue
+		}
+		if status != metav1.ConditionFalse {
+			return false
+		}
+	}
+	return true
+}
+
+func conditionStatusForExpected(expected bool) metav1.ConditionStatus {
+	if expected {
+		return metav1.ConditionTrue
+	}
+	return metav1.ConditionFalse
+}
+
+// waitForGatewayLoadBalancerAddresses returns every address published by the
+// Gateway's LoadBalancer Service. It waits until the same non-empty address
+// set has been observed on two consecutive polls, because providers may
+// publish additional addresses asynchronously.
+func waitForGatewayLoadBalancerAddresses(t *testing.T, gateway *gatewayapiv1.Gateway) []string {
+	t.Helper()
+	var (
+		addresses []string
+		previous  []string
+	)
+	service := &corev1.Service{}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, operatorcontroller.LoadBalancerServiceNameFromGatewayName(gateway.Name), service); err != nil {
+			t.Logf("Failed to get gateway LoadBalancer Service %v: %v; retrying...", operatorcontroller.LoadBalancerServiceNameFromGatewayName(gateway.Name), err)
+			return false, nil
+		}
+
+		current := make([]string, 0, len(service.Status.LoadBalancer.Ingress))
+		for _, ingress := range service.Status.LoadBalancer.Ingress {
+			address := ingress.Hostname
+			if address == "" {
+				address = ingress.IP
+			}
+			if address != "" {
+				current = append(current, address)
+			}
+		}
+		slices.Sort(current)
+		if len(current) == 0 {
+			previous = nil
+			t.Logf("Gateway LoadBalancer Service %s/%s has no ingress addresses yet", service.Namespace, service.Name)
+			return false, nil
+		}
+		if !slices.Equal(current, previous) {
+			previous = current
+			t.Logf("Gateway LoadBalancer Service %s/%s published addresses %v; waiting for them to stabilize", service.Namespace, service.Name, current)
+			return false, nil
+		}
+		addresses = current
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Failed to get addresses for gateway LoadBalancer Service: %v", err)
+	}
+	return addresses
+}
+
+// assertListenerSetTLSCertificate performs a TLS handshake against every
+// Gateway load-balancer address until one returns the expected certificate.
+func assertListenerSetTLSCertificate(t *testing.T, addresses []string, serverName, expectedCommonName string) error {
+	t.Helper()
+
+	// Istio can report ListenerSet Programmed=True before every Gateway
+	// endpoint has the updated certificate configuration, so retry the
+	// handshake until it returns the expected certificate.
+	var lastErr error
+	if err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, 120*time.Second, true, func(ctx context.Context) (bool, error) {
+		for _, address := range addresses {
+			dialer := &tls.Dialer{
+				NetDialer: &net.Dialer{Timeout: 10 * time.Second},
+				Config: &tls.Config{
+					ServerName: serverName,
+					// Certificate trust is intentionally not checked here;
+					// the certificate identity is verified below.
+					InsecureSkipVerify: true,
+				},
+			}
+			conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(address, "443"))
+			if err != nil {
+				lastErr = fmt.Errorf("failed TLS handshake for SNI %q through %q: %w", serverName, address, err)
+				t.Logf("%v; retrying...", lastErr)
+				continue
+			}
+
+			tlsConn, ok := conn.(*tls.Conn)
+			if !ok {
+				closeErr := conn.Close()
+				lastErr = fmt.Errorf("TLS handshake for SNI %q through %q returned connection type %T", serverName, address, conn)
+				if closeErr != nil {
+					lastErr = fmt.Errorf("%v; failed to close connection: %w", lastErr, closeErr)
+				}
+				t.Logf("%v; retrying...", lastErr)
+				continue
+			}
+			defer func() {
+				if err := tlsConn.Close(); err != nil {
+					t.Logf("Failed to close TLS connection for SNI %q through %q: %v", serverName, address, err)
+				}
+			}()
+
+			peerCertificates := tlsConn.ConnectionState().PeerCertificates
+			if len(peerCertificates) == 0 {
+				lastErr = fmt.Errorf("TLS handshake for SNI %q through %q returned no peer certificate", serverName, address)
+				t.Logf("%v; retrying...", lastErr)
+				continue
+			}
+			// peerCertificates[0] is the peer's leaf cert; the remaining entries
+			// form the chain and don't count for SNI validation.
+			if err := peerCertificates[0].VerifyHostname(serverName); err != nil {
+				lastErr = fmt.Errorf("certificate selected for SNI %q through %q does not match that hostname: %w", serverName, address, err)
+				t.Logf("%v; retrying...", lastErr)
+				continue
+			}
+			if peerCertificates[0].Subject.CommonName != expectedCommonName {
+				lastErr = fmt.Errorf("TLS handshake for SNI %q through %q selected certificate %q; expected %q", serverName, address, peerCertificates[0].Subject.CommonName, expectedCommonName)
+				t.Logf("%v; retrying...", lastErr)
+				continue
+			}
+			return true, nil
+		}
+		return false, nil
+	}); err != nil {
+		return fmt.Errorf("failed to observe expected certificate for SNI %q: %w; last error: %v", serverName, err, lastErr)
+	}
+	return nil
+}
+
+// assertGatewayAttachedListenerSets waits until the Gateway reports the
+// expected number of successfully attached ListenerSets.
+func assertGatewayAttachedListenerSets(t *testing.T, gateway *gatewayapiv1.Gateway, expected int32) {
+	t.Helper()
+	nsName := types.NamespacedName{Namespace: gateway.Namespace, Name: gateway.Name}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
+		currentGateway := &gatewayapiv1.Gateway{}
+		if err := kclient.Get(ctx, nsName, currentGateway); err != nil {
+			t.Logf("Failed to get Gateway %v: %v; retrying...", nsName, err)
+			return false, nil
+		}
+		if currentGateway.Status.AttachedListenerSets == nil {
+			t.Logf("Gateway %v has no attachedListenerSets status yet", nsName)
+			return false, nil
+		}
+		if *currentGateway.Status.AttachedListenerSets != expected {
+			t.Logf("Gateway %v has %d attached ListenerSets; expected %d", nsName, *currentGateway.Status.AttachedListenerSets, expected)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Gateway %v did not report %d attached ListenerSets: %v", nsName, expected, err)
+	}
+}
+
 // createGatewayClass checks if the GatewayClass can be created.
 // If it can, it is returned.  If it can't an error is returned.
 func createGatewayClass(t *testing.T, name, controllerName string) (*gatewayapiv1.GatewayClass, error) {
@@ -309,10 +941,19 @@ func createGatewayClass(t *testing.T, name, controllerName string) (*gatewayapiv
 }
 
 // createCRD creates the CRD with the given name or retrieves it if already exists.
-func createCRD(t *testing.T, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
+func createCRD(t *testing.T, crdClient client.Client, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
 	t.Helper()
 	crd := buildGWAPICRDFromName(name)
-	if err := createOrGetWithRetry(t, context.Background(), crd, DefaultRetryTimeout); err != nil {
+	if err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		if err := crdClient.Create(ctx, crd); err != nil {
+			if kerrors.IsAlreadyExists(err) {
+				return true, nil
+			}
+			t.Logf("failed to create CRD %s: %v; retrying...", name, err)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
 		return nil, fmt.Errorf("failed to create crd %q: %w", name, err)
 	}
 	return crd, nil
@@ -411,6 +1052,12 @@ func buildGWAPICRDFromName(name string) *apiextensionsv1.CustomResourceDefinitio
 	case "tlsroutes":
 		kind = "TLSRoute"
 		versions = []map[string]bool{{"v1": true}}
+	case "tcproutes":
+		kind = "TCPRoute"
+		versions = []map[string]bool{{"v1": true /*storage version*/}, {"v1alpha2": false}}
+	case "udproutes":
+		kind = "UDPRoute"
+		versions = []map[string]bool{{"v1": true /*storage version*/}, {"v1alpha2": false}}
 	}
 
 	crd := &apiextensionsv1.CustomResourceDefinition{
@@ -725,7 +1372,7 @@ func assertGatewaySuccessful(t *testing.T, namespace, name string) (*gatewayapiv
 		for _, condition := range gw.Status.Conditions {
 			if condition.Type == string(gatewayapiv1.GatewayConditionAccepted) {
 				recordedAcceptedConditionMsg = condition.Message
-				if condition.Status == metav1.ConditionTrue {
+				if condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == gw.Generation {
 					t.Logf("[%s] Found gateway %v as Accepted", time.Now().Format(time.DateTime), nsName)
 					acceptedConditionFound = true
 				}
@@ -735,7 +1382,7 @@ func assertGatewaySuccessful(t *testing.T, namespace, name string) (*gatewayapiv
 			// didn't get its load balancer target.
 			if condition.Type == string(gatewayapiv1.GatewayConditionProgrammed) {
 				recordedProgrammedConditionMsg = condition.Message
-				if condition.Status == metav1.ConditionTrue {
+				if condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == gw.Generation {
 					t.Logf("[%s] Found gateway %v as Programmed", time.Now().Format(time.DateTime), nsName)
 					programmedConditionFound = true
 				}
@@ -897,6 +1544,95 @@ func assertGatewayInfrastructureLabelsPropagated(t *testing.T, namespace, gatewa
 	})
 }
 
+// assertHttpRouteConnectionViaService verifies HTTPRoute connectivity from inside the cluster,
+// bypassing a load balancer, as in ClusterIP scenarios. It curls the Gateway's Service from a pod
+// and checks that the request reaches the echo backend with its Host and path intact.
+func assertHttpRouteConnectionViaService(t *testing.T, service corev1.Service, clientPod *corev1.Pod, hostname string) {
+	t.Helper()
+	url := "http://" + service.Name + "." + service.Namespace + ".svc/managed-profile"
+	command := []string{"curl", "--silent", "--show-error", "--fail", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "5", "--header", "Host: " + hostname, url}
+
+	// Retry actual in-cluster requests until the backend echoes the expected Host and path.
+	var stdout, stderr bytes.Buffer
+	err := wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(context.Context) (bool, error) {
+		stdout.Reset()
+		stderr.Reset()
+		if err := podExec(t, *clientPod, &stdout, &stderr, command); err != nil {
+			t.Logf("gateway request failed: %v: %s", err, stderr.String())
+			return false, nil
+		}
+		if !strings.Contains(stdout.String(), "GET /managed-profile HTTP/1.1") || !strings.Contains(stdout.String(), hostname) {
+			t.Logf("waiting for echo response with request path /managed-profile and Host %s; got %q", hostname, stdout.String())
+			return false, nil
+		}
+		return true, nil
+	})
+	require.NoError(t, err, "gateway Service %s must return the echo backend response; stdout: %s; stderr: %s", service.Name, stdout.String(), stderr.String())
+}
+
+// assertManagedProfileAdmissionDenied distinguishes the profile policy from RBAC or schema errors.
+func assertManagedProfileAdmissionDenied(t *testing.T, err error) {
+	t.Helper()
+	require.True(t, kerrors.IsForbidden(err), "expected policy rejection, got %v", err)
+	require.ErrorContains(t, err, "openshift-ingress-operator-gatewayclasses")
+	require.ErrorContains(t, err, "Only openshift-default may be created by users; all other openshift-* GatewayClass names are reserved for the Ingress Operator")
+}
+
+// assertManagedProfileRecreated verifies direct deletion and a configured replacement with a new UID.
+func assertManagedProfileRecreated(t *testing.T, profile *gatewayapiv1.GatewayClass) {
+	t.Helper()
+	key := client.ObjectKeyFromObject(profile)
+	oldUID := profile.UID
+
+	// Delete the GatewayClass as an ordinary client: the VAP reserves the name
+	// against CREATE only, not DELETE.
+	require.NoError(t, kclient.Delete(t.Context(), profile, client.Preconditions{UID: &oldUID}))
+	require.NoError(t, wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, key, profile); err != nil {
+			t.Logf("waiting for recreated managed GatewayClass profile %s after UID %s: %v", key, oldUID, err)
+			return false, client.IgnoreNotFound(err)
+		}
+		condition := meta.FindStatusCondition(profile.Status.Conditions, "openshift.io/Configured")
+		configured := condition != nil &&
+			condition.Status == metav1.ConditionTrue &&
+			condition.ObservedGeneration == profile.Generation
+		if profile.UID == oldUID || !configured {
+			t.Logf("waiting for new UID and openshift.io/Configured=True; oldUID=%s UID=%s generation=%d condition=%+v",
+				oldUID, profile.UID, profile.Generation, condition)
+			return false, nil
+		}
+		return true, nil
+	}))
+}
+
+// assertManagedProfileDefaultsReplacement verifies Sail replaces a deleted managed-profile defaults ConfigMap
+// with a new UID and the correct GatewayClass association.
+func assertManagedProfileDefaultsReplacement(t *testing.T, profile *gatewayapiv1.GatewayClass) {
+	t.Helper()
+	// Delete the profile's defaults ConfigMap; Sail regenerates it.
+	defaults := &corev1.ConfigMap{}
+	defaultsKey := client.ObjectKey{Namespace: operatorcontroller.DefaultOperandNamespace, Name: "istio-" + operatorcontroller.IstioName("").Name + "-gatewayclass-" + profile.Name}
+	require.NoError(t, kclient.Get(t.Context(), defaultsKey, defaults))
+	defaultsUID := defaults.UID
+	require.NoError(t, kclient.Delete(t.Context(), defaults, client.Preconditions{UID: &defaultsUID}))
+
+	// Wait for a replacement ConfigMap, identified by a new UID and this
+	// profile's defaults-for-class label.
+	require.NoError(t, wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, defaultsKey, defaults); err != nil {
+			t.Logf("waiting for recreated ConfigMap %s after UID %s: %v", defaultsKey, defaultsUID, err)
+			return false, client.IgnoreNotFound(err)
+		}
+		if defaults.UID == defaultsUID ||
+			defaults.Labels[operatorcontroller.GatewayClassDefaultsLabel] != profile.Name {
+			t.Logf("waiting for new ConfigMap UID and GatewayClass %s association; oldUID=%s UID=%s labels=%v",
+				profile.Name, defaultsUID, defaults.UID, defaults.Labels)
+			return false, nil
+		}
+		return true, nil
+	}))
+}
+
 func waitForGatewayListenerCondition(t *testing.T, gatewayName types.NamespacedName, listenerName string, conditions ...metav1.Condition) error {
 	t.Helper()
 
@@ -933,6 +1669,60 @@ func gatewayListenerConditionMap(conditions ...metav1.Condition) map[string]stri
 		conds[cond.Type] = string(cond.Status)
 	}
 	return conds
+}
+
+// waitForGatewayConditionAbsent waits for the given condition type to be
+// removed from the Gateway's status.
+func waitForGatewayConditionAbsent(t *testing.T, gatewayName types.NamespacedName, conditionType string) error {
+	t.Helper()
+
+	gateway := &gatewayapiv1.Gateway{}
+	return wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 1*time.Minute, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, gatewayName, gateway); err != nil {
+			t.Logf("failed to get gateway %s, retrying...", gatewayName.Name)
+			return false, nil
+		}
+		return meta.FindStatusCondition(gateway.Status.Conditions, conditionType) == nil, nil
+	})
+}
+
+// waitForGatewayListenerConditionAbsent waits for the given condition type to
+// be removed from the given Gateway listener's status. It keeps polling while
+// the listener has no status entry, so a missing entry is not mistaken for an
+// absent condition.
+func waitForGatewayListenerConditionAbsent(t *testing.T, gatewayName types.NamespacedName, listenerName string, conditionType string) error {
+	t.Helper()
+
+	gateway := &gatewayapiv1.Gateway{}
+	return wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 1*time.Minute, false, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, gatewayName, gateway); err != nil {
+			t.Logf("failed to get gateway %s, retrying...", gatewayName.Name)
+			return false, nil
+		}
+
+		for _, ls := range gateway.Status.Listeners {
+			if string(ls.Name) == listenerName {
+				return meta.FindStatusCondition(ls.Conditions, conditionType) == nil, nil
+			}
+		}
+
+		t.Logf("gateway %s's listener %s has not been updated with status, retrying...", gatewayName.Name, listenerName)
+		return false, nil
+	})
+}
+
+// assertClusterIPGatewayConditionsAbsent checks that the Gateway does not have
+// the LoadBalancerReady and DNSReady conditions, which do not apply to ClusterIP
+// Gateways, and that its listeners do not have the DNSReady condition.
+func assertClusterIPGatewayConditionsAbsent(t *testing.T, gateway *gatewayapiv1.Gateway) {
+	t.Helper()
+
+	gatewayName := client.ObjectKeyFromObject(gateway)
+	require.NoError(t, waitForGatewayConditionAbsent(t, gatewayName, operatorv1.LoadBalancerReadyIngressConditionType))
+	require.NoError(t, waitForGatewayConditionAbsent(t, gatewayName, operatorv1.DNSReadyIngressConditionType))
+	for _, listener := range gateway.Spec.Listeners {
+		require.NoError(t, waitForGatewayListenerConditionAbsent(t, gatewayName, string(listener.Name), operatorv1.DNSReadyIngressConditionType))
+	}
 }
 
 // expectedDnsRecord is used to represent a DNSRecord expectation key.
@@ -1171,27 +1961,12 @@ func assertHttpRouteConnection(t *testing.T, hostname string, gateway *gatewayap
 		if err := assertDNSRecord(t, dnsRecordName); err != nil {
 			return err
 		}
-
-		// Wait and check that the dns name resolves first. Takes a long time, so
-		// if the hostname is actually an IP address, skip this.
-		if net.ParseIP(hostname) == nil {
-			t.Logf("Attempting to resolve %s...", hostname)
-			if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Second, dnsResolutionTimeout, false, func(ctx context.Context) (bool, error) {
-				_, err := net.LookupHost(hostname)
-				if err != nil {
-					t.Logf("%v waiting for HTTP route name %s to resolve (%v)", time.Now(), hostname, err)
-					return false, nil
-				}
-				return true, nil
-			}); err != nil {
-				t.Fatalf("Failed to resolve host name %s: %v", hostname, err)
-			}
-		}
+		// Make sure the hostname resolves first.  If it doesn't, the test fails.
+		assertDNSResolution(t, hostname)
 	}
 
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
+	// This is currently for an HTTP test, no TLS config required.
+	transport := &http.Transport{}
 
 	if !managedDns {
 		if len(gateway.Status.Addresses) == 0 ||
@@ -1251,6 +2026,115 @@ func assertHttpRouteConnection(t *testing.T, hostname string, gateway *gatewayap
 	}
 
 	return nil
+}
+
+// assertHttpRouteListenerSetConnection checks that an HTTPS request for the
+// ListenerSet hostname reaches the parent Gateway load balancer and returns
+// successfully from the HTTPRoute backend.
+func assertHttpRouteListenerSetConnection(t *testing.T, hostname string, gateway *gatewayapiv1.Gateway) error {
+	t.Helper()
+
+	loadBalancerAddresses := waitForGatewayLoadBalancerAddresses(t, gateway)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			ServerName:         hostname,
+			InsecureSkipVerify: true,
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, loadBalancerAddress := range loadBalancerAddresses {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(loadBalancerAddress, port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+	}
+
+	var (
+		statusCode int
+		body       string
+	)
+	t.Logf("Probing ListenerSet HTTPRoute %s...", hostname)
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostname, nil)
+		if err != nil {
+			return false, err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Logf("GET https://%s failed: %v; retrying...", hostname, err)
+			return false, nil
+		}
+		responseBody, err := io.ReadAll(response.Body)
+		closeErr := response.Body.Close()
+		if err != nil {
+			return false, fmt.Errorf("failed to read response from https://%s: %w", hostname, err)
+		}
+		if closeErr != nil {
+			return false, fmt.Errorf("failed to close response from https://%s: %w", hostname, closeErr)
+		}
+
+		statusCode = response.StatusCode
+		body = string(responseBody)
+		if statusCode != http.StatusOK {
+			t.Logf("GET https://%s failed: status %v, expected %v; retrying...", hostname, statusCode, http.StatusOK)
+			return false, nil
+		}
+		t.Logf("Request to ListenerSet HTTPRoute %s was successful", hostname)
+		return true, nil
+	}); err != nil {
+		if statusCode != 0 {
+			t.Log("Response body for most recent request:", body)
+		}
+		return fmt.Errorf("failed to connect to ListenerSet HTTPRoute %s: %w", hostname, err)
+	}
+	return nil
+}
+
+// Wait and check that the dns name resolves first, and return its addresses.
+// dnsResolutionTimeout is 10 minutes.
+func assertDNSResolution(t *testing.T, hostname string) []string {
+	if net.ParseIP(hostname) != nil {
+		return []string{hostname}
+	}
+
+	var addrs []string
+
+	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Second, dnsResolutionTimeout, false, func(ctx context.Context) (bool, error) {
+		var err error
+
+		addrs, err = net.DefaultResolver.LookupHost(ctx, hostname)
+		if err != nil {
+			t.Logf("%v waiting for HTTP route name %s to resolve (%v)", time.Now(), hostname, err)
+			return false, nil
+		}
+		return len(addrs) > 0, nil
+	}); err != nil {
+		t.Fatalf("Failed to resolve host name %s: %v", hostname, err)
+	}
+	t.Logf("Hostname %v resolved to these addresses: %v", hostname, addrs)
+	return addrs
+}
+
+func containsAny(candidates, values []string) bool {
+	for _, candidate := range candidates {
+		if slices.Contains(values, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func getHTTPResponse(client *http.Client, name string) (int, http.Header, string, error) {
@@ -1447,6 +2331,37 @@ func assertGatewayClassConditions(t *testing.T, name string) error {
 	return nil
 }
 
+// waitForGatewayClassCondition waits for a GatewayClass condition to report the
+// given status and reason for the GatewayClass's current generation within timeout.
+func waitForGatewayClassCondition(t *testing.T, name string, timeout time.Duration, condition metav1.Condition) error {
+	t.Helper()
+	key := types.NamespacedName{Name: name}
+	var current *metav1.Condition
+
+	err := wait.PollUntilContextTimeout(t.Context(), time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		gatewayClass := &gatewayapiv1.GatewayClass{}
+		if err := kclient.Get(ctx, key, gatewayClass); err != nil {
+			t.Logf("failed to get GatewayClass %s, retrying: %v", name, err)
+			return false, nil
+		}
+		current = meta.FindStatusCondition(gatewayClass.Status.Conditions, condition.Type)
+		if current == nil ||
+			current.Status != condition.Status ||
+			current.Reason != condition.Reason ||
+			current.ObservedGeneration != gatewayClass.Generation {
+			t.Logf("waiting for GatewayClass %s condition %s=%s/%s at generation %d; got %+v",
+				name, condition.Type, condition.Status, condition.Reason, gatewayClass.Generation, current)
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("GatewayClass %s condition %s did not reach %s/%s (last observed: %+v): %w",
+			name, condition.Type, condition.Status, condition.Reason, current, err)
+	}
+	return nil
+}
+
 // assertGatewayClassDeleted verifies that the GatewayClass has been deleted.
 func assertGatewayClassDeleted(t *testing.T, name string) error {
 	t.Helper()
@@ -1472,13 +2387,13 @@ func assertGatewayClassDeleted(t *testing.T, name string) error {
 	return nil
 }
 
-// assertDNSRecord checks to make sure a DNSRecord exists in a ready state,
+// assertDNSRecord checks to make sure a DNSRecord exists in a published state,
 // and returns an error if not.
 func assertDNSRecord(t *testing.T, recordName types.NamespacedName) error {
 	t.Helper()
 	dnsRecord := &v1.DNSRecord{}
 
-	err := wait.PollUntilContextTimeout(context.Background(), 10*time.Second, 10*time.Minute, false, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextTimeout(t.Context(), 10*time.Second, 10*time.Minute, false, func(ctx context.Context) (bool, error) {
 		if err := kclient.Get(ctx, recordName, dnsRecord); err != nil {
 			t.Logf("[%s] Failed to get DNSRecord %v: %v; retrying...", time.Now().Format(time.DateTime), recordName, err)
 			return false, nil
@@ -1510,7 +2425,7 @@ func assertDNSRecord(t *testing.T, recordName types.NamespacedName) error {
 func assertVAP(t *testing.T, name string) error {
 	t.Helper()
 	vap := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	// Re-creation of VAP can take some time especially after CVO is scaled back up.
+	// Re-creation of VAP by the ingress operator can take some time.
 	// Use a large timeout of 5 minutes to avoid flakes.
 	return wait.PollUntilContextTimeout(context.Background(), 5*time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
 		if err := kclient.Get(ctx, types.NamespacedName{Name: name}, vap); err != nil {
@@ -1520,6 +2435,52 @@ func assertVAP(t *testing.T, name string) error {
 		t.Logf("found vap %q", name)
 		return true, nil
 	})
+}
+
+// assertAdmissionPolicyRecreated deletes the Gateway API admission policy and
+// binding and waits for both to be recreated with new UIDs while CIO is running.
+func assertAdmissionPolicyRecreated(t *testing.T) error {
+	t.Helper()
+	name := types.NamespacedName{Name: gwapiCRDVAPName}
+	originals := []client.Object{
+		&admissionregistrationv1.ValidatingAdmissionPolicy{},
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{},
+	}
+	for _, original := range originals {
+		if err := kclient.Get(context.Background(), name, original); err != nil {
+			return fmt.Errorf("failed to get %T %q: %w", original, name, err)
+		}
+		if original.GetUID() == "" {
+			return fmt.Errorf("%T %q has no UID", original, name)
+		}
+	}
+	for _, original := range originals {
+		if err := kclient.Delete(context.Background(), original); err != nil {
+			return fmt.Errorf("failed to delete %T %q: %w", original, name, err)
+		}
+	}
+	err := wait.PollUntilContextTimeout(context.Background(), time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
+		recreated := []client.Object{
+			&admissionregistrationv1.ValidatingAdmissionPolicy{},
+			&admissionregistrationv1.ValidatingAdmissionPolicyBinding{},
+		}
+		for index, current := range recreated {
+			if err := kclient.Get(ctx, name, current); err != nil {
+				t.Logf("failed to get %T %q: %v, retrying...", current, name, err)
+				return false, nil
+			}
+			if current.GetUID() == "" || current.GetUID() == originals[index].GetUID() || current.GetDeletionTimestamp() != nil {
+				t.Logf("waiting for %T %q to be recreated", current, name)
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to verify admission policy and binding %q recreation: %w", name, err)
+	}
+	t.Logf("admission policy and binding %q recreated", name)
+	return nil
 }
 
 // scaleDeployment scales the deployment with the given name to the specified number of replicas.
@@ -1550,60 +2511,46 @@ func scaleDeployment(t *testing.T, namespace, name string, replicas int32) error
 	})
 }
 
-// vapManager helps to disable the VAP resource which is managed by CVO.
-type vapManager struct {
-	t    *testing.T
-	name string
-}
-
-// newVAPManager returns a new instance of VAPManager.
-func newVAPManager(t *testing.T, vapName string) *vapManager {
-	return &vapManager{
-		t:    t,
-		name: vapName,
+// gatewayAPICRDClient uses authorized service-account impersonation for test-only
+// CRD mutations without removing admission protection or stopping CIO. It includes
+// system:masters for RBAC and topology-required pod/node extras for admission;
+// the impersonated extras are not a real pod-bound token.
+func gatewayAPICRDClient(t *testing.T) client.Client {
+	t.Helper()
+	kubeConfig, err := config.GetConfig()
+	if err != nil {
+		t.Fatalf("failed to get kube config: %v", err)
 	}
-}
-
-// disable scales down CVO and removes the VAP resource.
-func (m *vapManager) disable() (error, func()) {
-	if err := scaleDeployment(m.t, cvoNamespace, cvoDeploymentName, 0); err != nil {
-		return fmt.Errorf("failed to scale down cvo: %w", err), func() { /*scale down didn't work, nothing to do*/ }
+	kubeConfig.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:openshift-ingress-operator:ingress-operator",
+		Groups:   []string{"system:masters"},
 	}
-	if err := deleteExistingVAP(m.t, m.name); err != nil {
-		return fmt.Errorf("failed to delete vap %q: %w", m.name, err), func() {
-			if err := scaleDeployment(m.t, cvoNamespace, cvoDeploymentName, 1); err != nil {
-				m.t.Errorf("failed to scale up cvo: %v", err)
+	skipPodBound := infraConfig.Status.ControlPlaneTopology == configv1.ExternalTopologyMode ||
+		(infraConfig.Status.PlatformStatus != nil && infraConfig.Status.PlatformStatus.Type == configv1.IBMCloudPlatformType)
+	if !skipPodBound {
+		pods := &corev1.PodList{}
+		if err := kclient.List(context.Background(), pods, client.InNamespace(operatorcontroller.DefaultOperatorNamespace), client.MatchingLabels{"name": "ingress-operator"}); err != nil {
+			t.Fatalf("failed to list ingress operator pods: %v", err)
+		}
+		for _, pod := range pods.Items {
+			if pod.Spec.ServiceAccountName != "ingress-operator" || pod.Spec.NodeName == "" || pod.DeletionTimestamp != nil {
+				continue
 			}
+			kubeConfig.Impersonate.Extra = map[string][]string{
+				"authentication.kubernetes.io/node-name": {pod.Spec.NodeName},
+				"authentication.kubernetes.io/pod-name":  {pod.Name},
+			}
+			break
+		}
+		if kubeConfig.Impersonate.Extra == nil {
+			t.Fatal("no scheduled ingress operator pod found")
 		}
 	}
-	return nil, nil
-}
-
-// Enable scales up CVO and waits until the VAP is recreated.
-func (m *vapManager) enable() {
-	if err := scaleDeployment(m.t, cvoNamespace, cvoDeploymentName, 1); err != nil {
-		m.t.Errorf("failed to scale up cvo: %v", err)
-	} else if err := assertVAP(m.t, m.name); err != nil {
-		m.t.Errorf("failed to find vap %q: %v", m.name, err)
+	crdClient, err := operatorclient.NewClient(kubeConfig)
+	if err != nil {
+		t.Fatalf("failed to create CRD client: %v", err)
 	}
-}
-
-// bypassVAP temporarily removes the ingress operator's VAP, executes the given functions,
-// and then restores the VAP before returning.
-// The provided functions are expected to modify Gateway API CRDs, which are
-// normally protected from external modifications (any changes made by anything
-// other than the ingress operator) by the VAP.
-func bypassVAP(t *testing.T, fns ...func(t *testing.T)) {
-	vm := newVAPManager(t, gwapiCRDVAPName)
-	if err, recoverFn := vm.disable(); err != nil {
-		defer recoverFn()
-		t.Fatalf("failed to disable vap: %v", err)
-	}
-	defer vm.enable()
-
-	for _, fn := range fns {
-		fn(t)
-	}
+	return crdClient
 }
 
 func eventuallyClusterRoleContainsAggregatedPolicies(t *testing.T, destClusterRoleName, srcClusterRoleName string) error {
@@ -1858,4 +2805,141 @@ func createReferenceGrant(t *testing.T, ns *corev1.Namespace) {
 	})
 	require.NoError(t, kclient.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: "test-referencegrant"}, retrieved), "failed to get created ReferenceGrant")
 	t.Logf("successfully created and retrieved ReferenceGrant %s/%s", retrieved.GetNamespace(), retrieved.GetName())
+}
+
+// assertManagedGatewayClassProfiles verifies enabled profiles and Sail ConfigMap defaults without creating Gateways.
+func assertManagedGatewayClassProfiles(t *testing.T) error {
+	t.Helper()
+	for _, name := range []string{operatorcontroller.OpenShiftClusterIPGatewayClassName} {
+		profile, err := assertGatewayClassSuccessful(t, name)
+		if err != nil {
+			return err
+		}
+
+		// The Managed GatewayClass Profile label and the operator's controller
+		// name should be set on the profile.
+		if profile.Labels[operatorcontroller.ManagedGatewayClassProfileLabel] != "true" ||
+			profile.Spec.ControllerName != operatorcontroller.OpenShiftGatewayClassControllerName {
+			return fmt.Errorf("managed GatewayClass profile %s: controller=%s labels=%v",
+				name, profile.Spec.ControllerName, profile.Labels)
+		}
+
+		// Check for OpenShift control plane conditions like ControllerInstalled
+		// and CRDsReady.
+		if err := assertGatewayClassConditions(t, name); err != nil {
+			return err
+		}
+
+		// Check for the managed GatewayClass profile specific openshift.io/Configured condition.
+		if err := waitForGatewayClassCondition(t, name, DefaultRetryTimeout,
+			metav1.Condition{Type: "openshift.io/Configured", Status: metav1.ConditionTrue, Reason: "Configured"}); err != nil {
+			return err
+		}
+
+		// Query the defaults ConfigMap and confirm the expected labels are set:
+		// Sail ownership, the defaults-for-class label, and the release.
+		defaults := &corev1.ConfigMap{}
+		defaultsKey := client.ObjectKey{Namespace: operatorcontroller.DefaultOperandNamespace, Name: "istio-" + operatorcontroller.IstioName("").Name + "-gatewayclass-" + name}
+		if err := kclient.Get(t.Context(), defaultsKey, defaults); err != nil {
+			return err
+		}
+		if defaults.Labels[operatorcontroller.GatewayClassDefaultsLabel] != name ||
+			defaults.Labels["managed-by"] != "sail-library" ||
+			defaults.Labels["release"] != operatorcontroller.IstioName("").Name+"-istiod" {
+			return fmt.Errorf("ConfigMap %s labels selecting GatewayClass %s and CIO Sail release; got %v",
+				defaultsKey, name, defaults.Labels)
+		}
+	}
+	return nil
+}
+
+// assertManagedGatewayClassProfilesRemoved waits for exact enabled profiles and ConfigMap defaults to disappear.
+func assertManagedGatewayClassProfilesRemoved(t *testing.T) error {
+	t.Helper()
+	return wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		for _, name := range []string{operatorcontroller.OpenShiftClusterIPGatewayClassName} {
+			for _, object := range []client.Object{
+				&gatewayapiv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: name}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: operatorcontroller.DefaultOperandNamespace, Name: "istio-" + operatorcontroller.IstioName("").Name + "-gatewayclass-" + name}},
+			} {
+				readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := kclient.Get(readCtx, client.ObjectKeyFromObject(object), object)
+				cancel()
+				if err == nil {
+					t.Logf("waiting for %T %s to disappear; deletionTimestamp=%v finalizers=%v",
+						object, client.ObjectKeyFromObject(object), object.GetDeletionTimestamp(), object.GetFinalizers())
+					return false, nil
+				}
+				if !kerrors.IsNotFound(err) {
+					t.Logf("waiting for %T %s to disappear: %v", object, client.ObjectKeyFromObject(object), err)
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	})
+}
+
+// gatewayClassService captures the actual Service identity for one GatewayClass, including its Gateway owner.
+func gatewayClassService(t *testing.T, gateway *gatewayapiv1.Gateway, gatewayClassName string, serviceType corev1.ServiceType) (*corev1.Service, error) {
+	t.Helper()
+	var current *corev1.Service
+	err := wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		var services corev1.ServiceList
+		if err := kclient.List(ctx, &services, client.InNamespace(gateway.Namespace), client.MatchingLabels{
+			operatorcontroller.GatewayNameLabelKey:         gateway.Name,
+			"gateway.networking.k8s.io/gateway-class-name": gatewayClassName,
+		}); err != nil {
+			t.Logf("waiting for Services for Gateway %s with GatewayClass %s: %v", client.ObjectKeyFromObject(gateway), gatewayClassName, err)
+			return false, nil
+		}
+		if len(services.Items) == 0 {
+			t.Logf("waiting for Gateway %s Service with GatewayClass %s", client.ObjectKeyFromObject(gateway), gatewayClassName)
+			return false, nil
+		}
+		if len(services.Items) != 1 {
+			return false, fmt.Errorf("expected one Service for Gateway %s with GatewayClass %s, got %d", client.ObjectKeyFromObject(gateway), gatewayClassName, len(services.Items))
+		}
+
+		// GatewayClass labels select the candidate; the owner's exact identity authorizes later cleanup.
+		service := &services.Items[0]
+		owned := slices.ContainsFunc(service.OwnerReferences, func(owner metav1.OwnerReference) bool {
+			return owner.APIVersion == gatewayapiv1.GroupVersion.String() && owner.Kind == "Gateway" && owner.Name == gateway.Name && owner.UID == gateway.UID
+		})
+		if !owned || service.UID == "" {
+			return false, fmt.Errorf("Service %s does not have the expected Gateway owner or a UID", client.ObjectKeyFromObject(service))
+		}
+		if service.Spec.Type != serviceType || !service.DeletionTimestamp.IsZero() {
+			return false, nil
+		}
+		current = service.DeepCopy()
+		return true, nil
+	})
+	return current, err
+}
+
+// deleteGatewayService deletes the Service and waits for that UID to be gone so
+// it cannot be mistaken for a replacement created under the same name.
+func deleteGatewayService(t *testing.T, service *corev1.Service) {
+	t.Helper()
+	key := client.ObjectKeyFromObject(service)
+	require.NoError(t, client.IgnoreNotFound(kclient.Delete(t.Context(), service, client.Preconditions{UID: &service.UID})))
+
+	// Poll until the Service with the deleted UID no longer exists.
+	var current corev1.Service
+	require.NoError(t, wait.PollUntilContextTimeout(t.Context(), time.Second, DefaultRetryTimeout, true, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, key, &current); err != nil {
+			if kerrors.IsNotFound(err) {
+				return true, nil
+			}
+			t.Logf("waiting for Service %s to be deleted: %v", key, err)
+			return false, nil
+		}
+		// A same-named replacement means the deleted Service is already gone.
+		if current.UID != service.UID {
+			return true, nil
+		}
+		t.Logf("waiting for Service %s (UID %s) to be deleted", key, service.UID)
+		return false, nil
+	}))
 }

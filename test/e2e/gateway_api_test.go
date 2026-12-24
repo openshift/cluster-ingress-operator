@@ -18,7 +18,6 @@ import (
 	routev1client "github.com/openshift/client-go/route/clientset/versioned"
 	operatorclient "github.com/openshift/cluster-ingress-operator/pkg/operator/client"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
-	listenersetstatuscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/listenerset-status"
 	util "github.com/openshift/cluster-ingress-operator/pkg/util"
 	"github.com/openshift/library-go/test/library/metrics"
 	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
@@ -65,7 +64,9 @@ var crdNames = []string{
 	"referencegrants.gateway.networking.k8s.io",
 	"backendtlspolicies.gateway.networking.k8s.io",
 	"listenersets.gateway.networking.k8s.io",
+	"tcproutes.gateway.networking.k8s.io",
 	"tlsroutes.gateway.networking.k8s.io",
+	"udproutes.gateway.networking.k8s.io",
 }
 
 // List of Istio CRDs for testing installation and ownership.
@@ -112,7 +113,7 @@ func TestGatewayAPI(t *testing.T) {
 		t.Fatalf("error checking without olm feature gate enabled status: %v", err)
 	}
 
-	gatewayAPIManagementModeEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
+	gatewayAPIManagementModeFGEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
 	if err != nil {
 		t.Fatalf("error checking GatewayAPIManagementMode feature gate enabled status: %v", err)
 	}
@@ -134,13 +135,14 @@ func TestGatewayAPI(t *testing.T) {
 		// TODO: Uninstall OSSM after test is completed.
 	})
 
-	if !gatewayAPIManagementModeEnabled {
-		t.Run("testGatewayAPIResources", testGatewayAPIResources)
-	}
+	t.Run("testGatewayAPIResources", testGatewayAPIResources)
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
 	if gatewayAPIWithoutOLMEnabled {
 		t.Run("testGatewayAPIIstioInstallationSailLibrary", testGatewayAPIIstioInstallationSailLibrary)
+		t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
+		t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
+		t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
 	} else {
 		t.Run("testGatewayAPIIstioInstallationOLM", testGatewayAPIIstioInstallationOLM)
 	}
@@ -149,17 +151,19 @@ func TestGatewayAPI(t *testing.T) {
 	t.Run("testGatewayAPIDNSListenerWithNoHostname", testGatewayAPIDNSListenerWithNoHostname)
 	t.Run("testGatewayAPIInfrastructureAnnotations", testGatewayAPIInfrastructureAnnotations)
 	t.Run("testGatewayAPIInternalLoadBalancer", testGatewayAPIInternalLoadBalancer)
-	if !gatewayAPIManagementModeEnabled {
-		t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
-	}
+	t.Run("testGatewayAPIResourcesProtection", testGatewayAPIResourcesProtection)
 	t.Run("testGatewayAPIRBAC", testGatewayAPIRBAC)
-	t.Run("testGatewayAPIListenerSetIgnored", testGatewayAPIListenerSetIgnored)
-	if !gatewayAPIManagementModeEnabled {
+	t.Run("testGatewayAPIListenerSetSupport", testGatewayAPIListenerSetSupport)
+	t.Run("testGatewayAPIListenerSetAllowedListeners", testGatewayAPIListenerSetAllowedListeners)
+	t.Run("testGatewayAPIListenerSetAllowedRoutes", testGatewayAPIListenerSetAllowedRoutes)
+	t.Run("testGatewayAPIListenerSetDNSResolution", testGatewayAPIListenerSetDNSResolution)
+	t.Run("testGatewayAPIListenerSetLongestMatchingSNI", testGatewayAPIListenerSetLongestMatchingSNI)
+	t.Run("testGatewayAPIListenerSetConflictedConditions", testGatewayAPIListenerSetConflictedConditions)
+	if !gatewayAPIManagementModeFGEnabled {
 		t.Run("testOperatorDegradedCondition", testOperatorDegradedCondition)
 	}
 	t.Run("testGatewayOpenshiftConditions", testGatewayOpenshiftConditions)
-	t.Run("testListenerSetNotAccepted", testListenerSetNotAccepted)
-	if gatewayAPIManagementModeEnabled && ingressesAPIExists {
+	if gatewayAPIManagementModeFGEnabled && ingressesAPIExists {
 		t.Run("testGatewayAPIManagementModeDefault", testGatewayAPIManagementModeDefault)
 		t.Run("testGatewayAPIManagementModeMetrics", testGatewayAPIManagementModeMetrics)
 		t.Run("testGatewayAPIManagementModeCRDCompliance", testGatewayAPIManagementModeCRDCompliance)
@@ -184,10 +188,16 @@ func testGatewayAPIResources(t *testing.T) {
 	assertAllGatewayAPICRDsCovered(t, crdNames)
 
 	// Deleting CRDs to ensure they gets recreated again
-	bypassVAP(t, deleteCRDs)
+	deleteCRDs(t)
 
 	// Make sure all the *.gateway.networking.k8s.io CRDs are available since they should be recreated after manual deletion.
 	ensureCRDs(t)
+
+	// CVO previously managed the admission policy and binding; CIO now manages
+	// them, so verify that CIO reconciles both resources after deletion.
+	if err := assertAdmissionPolicyRecreated(t); err != nil {
+		t.Fatalf("failed to verify admission policy and binding recreation: %v", err)
+	}
 }
 
 // testGatewayAPIIstioInstallationOLM verifies that once the gatewayclass is
@@ -284,6 +294,10 @@ func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
 	if err := assertNoIstio(t); err != nil {
 		t.Fatalf("unexpected Istio CR found: %v", err)
 	}
+	t.Log("Checking managed GatewayClass profiles and ConfigMap defaults...")
+	if err := assertManagedGatewayClassProfiles(t); err != nil {
+		t.Fatalf("managed GatewayClass profiles are not installed: %v", err)
+	}
 }
 
 // testGatewayAPIIstioUninstallSailLibrary verifies that when the GatewayClass
@@ -294,6 +308,10 @@ func testGatewayAPIIstioUninstallSailLibrary(t *testing.T) {
 	gwc.Name = "openshift-default"
 	if err := kclient.Delete(context.Background(), gwc); err != nil {
 		t.Fatalf("failed to delete GatewayClass: %v", err)
+	}
+	t.Log("Waiting for managed GatewayClass profiles and ConfigMap defaults to be removed...")
+	if err := assertManagedGatewayClassProfilesRemoved(t); err != nil {
+		t.Fatalf("managed profiles were not removed: %v", err)
 	}
 	t.Log("Waiting for Istiod deployment to be removed...")
 	if err := assertIstiodControlPlaneRemoved(t); err != nil {
@@ -307,6 +325,99 @@ func testGatewayAPIIstioUninstallSailLibrary(t *testing.T) {
 	if err := assertIstioCRDs(t); err != nil {
 		t.Fatalf("Istio CRDs should persist after uninstall: %v", err)
 	}
+}
+
+// testGatewayAPIManagedProfileClusterIP verifies fresh ClusterIP provisioning and transitions to the openshift-default GatewayClass and back.
+func testGatewayAPIManagedProfileClusterIP(t *testing.T) {
+	managedProfile, err := assertGatewayClassSuccessful(t, operatorcontroller.OpenShiftClusterIPGatewayClassName)
+	require.NoError(t, err)
+
+	// Provision the Gateway with the ClusterIP profile from the outset.
+	namespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("managed-profile-clusterip-"))
+	domain := namespace.Name + ".gws." + dnsConfig.Spec.BaseDomain
+	hostname := "echo." + domain
+	gateway, err := createGateway(t, managedProfile, namespace.Name, operatorcontroller.DefaultOperandNamespace, domain)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		deleteWithRetryOnError(t, context.Background(), gateway, DefaultRetryTimeout)
+	})
+
+	// Attach a ready echo backend through an accepted HTTPRoute.
+	_, err = createHttpRoute(t, namespace.Name, "echo", gateway.Namespace, hostname, "echo", gateway)
+	require.NoError(t, err)
+	backend := buildEchoReplicaSet("echo", namespace.Name)
+	require.NoError(t, waitForReplicaSetReady(t, kclient, backend, DefaultRetryTimeout))
+	clientPod := buildExecPod("client", namespace.Name, backend.Spec.Template.Spec.Containers[0].Image)
+	require.NoError(t, createWithRetryOnError(t, t.Context(), clientPod, DefaultRetryTimeout))
+	require.NoError(t, waitForPodReady(t, kclient, clientPod, DefaultRetryTimeout))
+
+	// Verify the ClusterIP profile's Gateway is ready and reachable from inside the cluster.
+	_, err = assertGatewaySuccessful(t, gateway.Namespace, gateway.Name)
+	require.NoError(t, err)
+	_, err = assertHttpRouteSuccessful(t, namespace.Name, "echo", gateway)
+	require.NoError(t, err)
+	clusterIPService, err := gatewayClassService(t, gateway, managedProfile.Name, corev1.ServiceTypeClusterIP)
+	require.NoError(t, err)
+	assertHttpRouteConnectionViaService(t, *clusterIPService, clientPod, hostname)
+
+	// Verify the ClusterIP profile's Gateway does not have the LoadBalancerReady
+	// and DNSReady conditions, which do not apply without a load balancer or DNS records.
+	assertClusterIPGatewayConditionsAbsent(t, gateway)
+
+	// Check that no DNSRecord exists for the Gateway: the ClusterIP profile never
+	// publishes one, on any platform.
+	require.NoError(t, assertExpectedDNSRecords(t, map[expectedDnsRecord]dnsRecordExpectation{
+		{dnsName: "*." + domain + ".", gatewayName: gateway.Name}: expectDNSRecordAbsent(),
+	}))
+
+	// Delete the Gateway's Service and verify Istio recreates it with the
+	// managed profile's ClusterIP configuration.
+	deleteGatewayService(t, clusterIPService)
+	clusterIPService, err = gatewayClassService(t, gateway, managedProfile.Name, corev1.ServiceTypeClusterIP)
+	require.NoError(t, err, "Istio did not recreate the Gateway Service with the managed profile's ClusterIP configuration")
+	assertHttpRouteConnectionViaService(t, *clusterIPService, clientPod, hostname)
+
+	// Change the GatewayClass to openshift-default and verify LoadBalancer traffic.
+	_, err = assertGatewayClassSuccessful(t, operatorcontroller.OpenShiftDefaultGatewayClassName)
+	require.NoError(t, err)
+	require.NoError(t, updateGatewaySpecWithRetry(t, client.ObjectKeyFromObject(gateway), DefaultRetryTimeout, func(spec *gatewayapiv1.GatewaySpec) {
+		spec.GatewayClassName = operatorcontroller.OpenShiftDefaultGatewayClassName
+	}))
+	loadBalancerService, err := gatewayClassService(t, gateway, operatorcontroller.OpenShiftDefaultGatewayClassName, corev1.ServiceTypeLoadBalancer)
+	require.NoError(t, err)
+	_, err = assertGatewaySuccessful(t, gateway.Namespace, gateway.Name)
+	require.NoError(t, err)
+
+	// Verify supported DNS publication for openshift-default.
+	if isDNSManagementSupported(t) {
+		require.NoError(t, assertExpectedDNSRecords(t, map[expectedDnsRecord]dnsRecordExpectation{
+			{dnsName: "*." + domain + ".", gatewayName: gateway.Name}: expectDNSRecordPublished(),
+		}))
+	}
+
+	// Manually delete the leftover Service that Istio created for the previous GatewayClass
+	// and then verify traffic through the new service.
+	deleteGatewayService(t, clusterIPService)
+	assertHttpRouteConnectionViaService(t, *loadBalancerService, clientPod, hostname)
+
+	// Switch back to openshift-clusterip GatewayClass.
+	require.NoError(t, updateGatewaySpecWithRetry(t, client.ObjectKeyFromObject(gateway), DefaultRetryTimeout, func(spec *gatewayapiv1.GatewaySpec) {
+		spec.GatewayClassName = operatorcontroller.OpenShiftClusterIPGatewayClassName
+	}))
+	clusterIPService, err = gatewayClassService(t, gateway, managedProfile.Name, corev1.ServiceTypeClusterIP)
+	require.NoError(t, err)
+	_, err = assertGatewaySuccessful(t, gateway.Namespace, gateway.Name)
+	require.NoError(t, err)
+
+	// Verify switching back to openshift-clusterip removes the stale
+	// LoadBalancerReady and DNSReady conditions from the previous GatewayClass.
+	assertClusterIPGatewayConditionsAbsent(t, gateway)
+
+	// Verify switching back to openshift-clusterip removes stale DNSRecord from previous GatewayClass.
+	require.NoError(t, assertExpectedDNSRecords(t, map[expectedDnsRecord]dnsRecordExpectation{
+		{dnsName: "*." + domain + ".", gatewayName: gateway.Name}: expectDNSRecordAbsent(),
+	}))
+	assertHttpRouteConnectionViaService(t, *clusterIPService, clientPod, hostname)
 }
 
 // testGatewayAPIObjects tests that Gateway API objects can be created successfully.
@@ -458,17 +569,50 @@ func testGatewayAPIManualDeployment(t *testing.T) {
 	}
 }
 
+// testGatewayAPIManagedProfileVAPProtection verifies users cannot create a reserved managed profile.
+func testGatewayAPIManagedProfileVAPProtection(t *testing.T) {
+	// Create a new GatewayClass under an openshift-* name.
+	profile := &gatewayapiv1.GatewayClass{
+		ObjectMeta: metav1.ObjectMeta{Name: names.SimpleNameGenerator.GenerateName("openshift-admission-test-")},
+		Spec:       gatewayapiv1.GatewayClassSpec{ControllerName: operatorcontroller.OpenShiftGatewayClassControllerName},
+	}
+	assertManagedProfileAdmissionDenied(t, kclient.Create(t.Context(), profile, client.DryRunAll))
+
+	// The GatewayClass created by the automated MaaS installation path must stay user-creatable.
+	exception := &gatewayapiv1.GatewayClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "openshift-ai-inference"},
+		Spec:       gatewayapiv1.GatewayClassSpec{ControllerName: "istio.io/gateway-controller"},
+	}
+	require.NoError(t, kclient.Create(t.Context(), exception, client.DryRunAll),
+		"GatewayClass %s must remain user-creatable", exception.Name)
+}
+
+// testGatewayAPIManagedProfilesLifecycle verifies class is always recreated and Sail defaults regeneration.
+func testGatewayAPIManagedProfilesLifecycle(t *testing.T) {
+	require.NoError(t, assertManagedGatewayClassProfiles(t))
+	profile := &gatewayapiv1.GatewayClass{}
+	key := client.ObjectKey{Name: operatorcontroller.OpenShiftClusterIPGatewayClassName}
+	require.NoError(t, kclient.Get(t.Context(), key, profile))
+
+	// Delete the managed GatewayClass profile directly; the controller must recreate it with a configured status.
+	assertManagedProfileRecreated(t, profile)
+
+	// Defaults replacement must recover association and current profile status.
+	assertManagedProfileDefaultsReplacement(t, profile)
+	require.NoError(t, assertManagedGatewayClassProfiles(t))
+}
+
 // testGatewayAPIResourcesProtection verifies that the ingress operator's Validating Admission Policy
 // denies admission requests attempting to modify Gateway API CRDs on behalf of a user
 // who is not the ingress operator's service account.
 func testGatewayAPIResourcesProtection(t *testing.T) {
-	// Create test experimental CRDs to be able to check the VAP protection
-	// of the update verb for the experimental Gateway API group.
+	// Create test CRDs to be able to check the VAP protection
+	// of the update verb for the Gateway API group.
 	// Since an API `Get` is called before the update, the CRD must exist in the cluster,
 	// just like standard Gateway API CRDs.
-	bypassVAP(t, ensureTestCRDs)
+	ensureTestCRDs(t)
 	t.Cleanup(func() {
-		bypassVAP(t, deleteTestCRDs)
+		deleteTestCRDs(t)
 	})
 	// Get kube client which impersonates the ingress operator's service
 	// account with cluster-admin RBAC.  The "system:masters" group
@@ -494,9 +638,10 @@ func testGatewayAPIResourcesProtection(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name           string
-		kclient        client.Client
-		expectedErrMsg string
+		name               string
+		kclient            client.Client
+		expectedErrMsg     string
+		requiresPodBinding bool
 	}{
 		{
 			name:           "Ingress operator service account required",
@@ -504,22 +649,26 @@ func testGatewayAPIResourcesProtection(t *testing.T) {
 			expectedErrMsg: "Gateway API Custom Resource Definitions are managed by the Ingress Operator and may not be modified",
 		},
 		{
-			name:           "Pod binding required",
-			kclient:        kubeClient,
-			expectedErrMsg: "this user must have both \"authentication.kubernetes.io/node-name\" and \"authentication.kubernetes.io/pod-name\" claims",
+			name:               "Pod binding required",
+			kclient:            kubeClient,
+			expectedErrMsg:     "this user must have both \"authentication.kubernetes.io/node-name\" and \"authentication.kubernetes.io/pod-name\" claims",
+			requiresPodBinding: true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.requiresPodBinding && (infraConfig.Status.ControlPlaneTopology == configv1.ExternalTopologyMode ||
+				(infraConfig.Status.PlatformStatus != nil && infraConfig.Status.PlatformStatus.Type == configv1.IBMCloudPlatformType)) {
+				t.Skip("pod-bound validation is not required on External topology or IBMCloud")
+			}
 			ctx := t.Context()
 			// Verify that GatewayAPI CRD creation is forbidden.
 			for i := range testCRDs {
 				if err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, 60*time.Second, false, func(ctx context.Context) (bool, error) {
 					if err := tc.kclient.Create(ctx, testCRDs[i]); err != nil {
 						if kerrors.IsAlreadyExists(err) {
-							// VAP was disabled and re-enabled at the beginning of the test.
-							// It may take some time for the API server to process this change and register the VAP.
+							// It may take some time for the API server to observe admission policy changes.
 							// As a result, we might encounter a "CRD X already exists" error.
 							// To handle this, we allow the API server some time to catch up.
 							t.Logf("Failed to create CRD %q: %v; retrying...", testCRDs[i].Name, err)
@@ -964,9 +1113,23 @@ func testGatewayOpenshiftConditions(t *testing.T) {
 				t.Logf("conditions are not yet the expected: %v, retrying...", gw.Status.Conditions)
 				return false
 			}, 30*time.Second, 2*time.Second, "error waiting for openshift conditions to be present on Gateway")
-			// We expect exactly 4 conditions. If we get more than it, Istio is adding
-			// more conditions and we need to be aware that Gateway API status.conditons has a maxItems of 8
-			assert.Len(t, gw.Status.Conditions, 4)
+			// We expect exactly 5 conditions: the standard Gateway conditions set by
+			// Istio (Accepted, Programmed, ResolvedRefs) plus the OpenShift-specific
+			// LoadBalancerReady and DNSReady. If we get more than that, Istio is adding
+			// more conditions and we need to be aware that Gateway API status.conditions
+			// has a maxItems of 8.
+			assert.Len(t, gw.Status.Conditions, 5)
+			conditionTypes := make([]string, 0, len(gw.Status.Conditions))
+			for _, condition := range gw.Status.Conditions {
+				conditionTypes = append(conditionTypes, condition.Type)
+			}
+			assert.ElementsMatch(t, conditionTypes, []string{
+				string(gatewayapiv1.GatewayConditionAccepted),
+				string(gatewayapiv1.GatewayConditionProgrammed),
+				string(gatewayapiv1.GatewayConditionResolvedRefs),
+				"LoadBalancerReady",
+				"DNSReady",
+			})
 		})
 
 		// This test will delete the Gateway service. This should kick a new reconciliation
@@ -1540,8 +1703,8 @@ func testGatewayAPIInternalLoadBalancer(t *testing.T) {
 	}
 }
 
-func testGatewayAPIListenerSetIgnored(t *testing.T) {
-	ctx := t.Context()
+func testGatewayAPIListenerSetSupport(t *testing.T) {
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("listenerset-e2e-"))
 
 	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
 	if err != nil {
@@ -1549,6 +1712,230 @@ func testGatewayAPIListenerSetIgnored(t *testing.T) {
 	}
 
 	gatewayName := "gateway-listenerset"
+
+	gateway := createListenerSetGateway(t, gatewayClass, gatewayName, &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{
+			From: ptr.To(gatewayapiv1.NamespacesFromAll),
+		},
+	})
+	domain := "gws." + dnsConfig.Spec.BaseDomain
+
+	listenerHostname := fmt.Sprintf("listenerset.%s", domain)
+	listenerSetSecretName := "listenerset-cert"
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, listenerSetSecretName, listenerHostname); err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret: %v", err)
+	}
+
+	listenerSetName := "test-listenerset"
+	listenerSet := createListenerSet(t, gateway, listenerSetNamespace.Name, listenerSetName, listenerHostname, listenerSetSecretName, "https-app", nil)
+	assertListenerSetStatus(t, listenerSet, true)
+
+	createListenerSetBackend(t, listenerSetNamespace.Name, "listenerset-backend")
+
+	routeName := "listenerset-route"
+	httpRoute := createListenerSetHTTPRoute(t, routeName, listenerSetNamespace.Name, listenerSetName, listenerSetNamespace.Name, listenerHostname, "listenerset-backend", "https-app")
+
+	if httpRoute, err = assertHttpRouteSuccessful(t, listenerSetNamespace.Name, routeName, gateway); err != nil {
+		t.Fatalf("HTTPRoute attached to ListenerSet was not accepted: %v", err)
+	}
+	if httpRoute.Status.Parents[0].ParentRef.Name != gatewayapiv1.ObjectName(listenerSetName) {
+		t.Fatalf("HTTPRoute did not attach to ListenerSet %s: %+v", listenerSetName, httpRoute.Status.Parents)
+	}
+	if err := assertHttpRouteListenerSetConnection(t, listenerHostname, gateway); err != nil {
+		t.Fatalf("HTTPRoute attached to ListenerSet did not connect: %v", err)
+	}
+
+}
+
+func testGatewayAPIListenerSetAllowedListeners(t *testing.T) {
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("listenerset-allowed-"))
+	unmatchedNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("listenerset-unmatched-"))
+
+	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
+	if err != nil {
+		t.Fatalf("Failed to create gatewayclass: %v", err)
+	}
+
+	labelNamespace(t, listenerSetNamespace, map[string]string{"listenerset": "allowed"})
+	domain := "gws." + dnsConfig.Spec.BaseDomain
+
+	noneGateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-none", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{From: ptr.To(gatewayapiv1.NamespacesFromNone)},
+	})
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, "listenerset-none-cert", fmt.Sprintf("none.%s", domain)); err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret for None: %v", err)
+	}
+	noneListenerSet := createListenerSet(t, noneGateway, listenerSetNamespace.Name, "listenerset-none", fmt.Sprintf("none.%s", domain), "listenerset-none-cert", "https-app", nil)
+	assertListenerSetStatus(t, noneListenerSet, false)
+
+	sameGateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-same", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{From: ptr.To(gatewayapiv1.NamespacesFromSame)},
+	})
+	sameSecret, err := ensureGatewayTLSSecret(t, operatorcontroller.DefaultOperandNamespace, "listenerset-same-cert", fmt.Sprintf("same.%s", domain))
+	if err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret for Same: %v", err)
+	}
+	// This secret requires explicit cleanup because it is not
+	// in a namespace that is automatically cleaned up.
+	t.Cleanup(func() {
+		deleteWithRetryOnError(t, context.Background(), sameSecret, DefaultRetryTimeout)
+	})
+	sameListenerSet := createListenerSet(t, sameGateway, operatorcontroller.DefaultOperandNamespace, "listenerset-same", fmt.Sprintf("same.%s", domain), "listenerset-same-cert", "https-app", nil)
+	assertListenerSetStatus(t, sameListenerSet, true)
+
+	selectorGateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-selector", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{
+			From: ptr.To(gatewayapiv1.NamespacesFromSelector),
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"listenerset": "allowed"},
+			},
+		},
+	})
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, "listenerset-selector-cert", fmt.Sprintf("selector.%s", domain)); err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret for Selector: %v", err)
+	}
+	selectorListenerSet := createListenerSet(t, selectorGateway, listenerSetNamespace.Name, "listenerset-selector", fmt.Sprintf("selector.%s", domain), "listenerset-selector-cert", "https-app", nil)
+	assertListenerSetStatus(t, selectorListenerSet, true)
+
+	if _, err := ensureGatewayTLSSecret(t, unmatchedNamespace.Name, "listenerset-unmatched-cert", fmt.Sprintf("unmatched.%s", domain)); err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret for unmatched Selector case: %v", err)
+	}
+	unmatchedListenerSet := createListenerSet(t, selectorGateway, unmatchedNamespace.Name, "listenerset-unmatched", fmt.Sprintf("unmatched.%s", domain), "listenerset-unmatched-cert", "https-app", nil)
+	assertListenerSetStatus(t, unmatchedListenerSet, false)
+
+	allGateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-all", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{From: ptr.To(gatewayapiv1.NamespacesFromAll)},
+	})
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, "listenerset-all-cert", fmt.Sprintf("all.%s", domain)); err != nil {
+		t.Fatalf("Failed to create ListenerSet certificate secret for All: %v", err)
+	}
+	allListenerSet := createListenerSet(t, allGateway, listenerSetNamespace.Name, "listenerset-all", fmt.Sprintf("all.%s", domain), "listenerset-all-cert", "https-app", nil)
+	assertListenerSetStatus(t, allListenerSet, true)
+}
+
+func testGatewayAPIListenerSetAllowedRoutes(t *testing.T) {
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("allowed-routes-listenerset-"))
+	selectorRouteNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("allowed-routes-selector-"))
+	unmatchedRouteNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("allowed-routes-unmatched-"))
+	allRouteNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("allowed-routes-all-"))
+
+	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
+	if err != nil {
+		t.Fatalf("Failed to create gatewayclass: %v", err)
+	}
+
+	labelNamespace(t, selectorRouteNamespace, map[string]string{"allowed-routes": "selector"})
+	gateway := createListenerSetGateway(t, gatewayClass, "gateway-allowed-routes", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{
+			From: ptr.To(gatewayapiv1.NamespacesFromAll),
+		},
+	})
+	domain := "gws." + dnsConfig.Spec.BaseDomain
+	createListenerSetBackend(t, listenerSetNamespace.Name, "allowed-routes-backend")
+	createListenerSetBackend(t, selectorRouteNamespace.Name, "allowed-routes-backend")
+	createListenerSetBackend(t, unmatchedRouteNamespace.Name, "allowed-routes-backend")
+	createListenerSetBackend(t, allRouteNamespace.Name, "allowed-routes-backend")
+
+	tests := []struct {
+		name           string
+		allowedRoutes  *gatewayapiv1.AllowedRoutes
+		routeNamespace string
+		expectAccepted bool
+	}{
+		{
+			name: "Same",
+			allowedRoutes: &gatewayapiv1.AllowedRoutes{
+				Namespaces: &gatewayapiv1.RouteNamespaces{From: ptr.To(gatewayapiv1.NamespacesFromSame)},
+			},
+			routeNamespace: listenerSetNamespace.Name,
+			expectAccepted: true,
+		},
+		{
+			name: "Selector match",
+			allowedRoutes: &gatewayapiv1.AllowedRoutes{
+				Namespaces: &gatewayapiv1.RouteNamespaces{
+					From: ptr.To(gatewayapiv1.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"allowed-routes": "selector"},
+					},
+				},
+			},
+			routeNamespace: selectorRouteNamespace.Name,
+			expectAccepted: true,
+		},
+		{
+			name: "Selector does not match",
+			allowedRoutes: &gatewayapiv1.AllowedRoutes{
+				Namespaces: &gatewayapiv1.RouteNamespaces{
+					From: ptr.To(gatewayapiv1.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"allowed-routes": "selector"},
+					},
+				},
+			},
+			routeNamespace: unmatchedRouteNamespace.Name,
+			expectAccepted: false,
+		},
+		{
+			name: "All",
+			allowedRoutes: &gatewayapiv1.AllowedRoutes{
+				Namespaces: &gatewayapiv1.RouteNamespaces{From: ptr.To(gatewayapiv1.NamespacesFromAll)},
+			},
+			routeNamespace: allRouteNamespace.Name,
+			expectAccepted: true,
+		},
+		{
+			name: "Empty defaults to Same namespaces",
+			allowedRoutes: &gatewayapiv1.AllowedRoutes{
+				Namespaces: &gatewayapiv1.RouteNamespaces{},
+			},
+			routeNamespace: allRouteNamespace.Name,
+			expectAccepted: false, // Empty RouteNamespace.From defaults to Same, not All.
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			listenerSetName := "listenerset-" + strings.ToLower(strings.ReplaceAll(test.name, " ", "-"))
+			routeName := "route-" + strings.ToLower(strings.ReplaceAll(test.name, " ", "-"))
+			hostname := fmt.Sprintf("%s.%s", strings.ToLower(strings.ReplaceAll(test.name, " ", "-")), domain)
+			listenerSetSecretName := "listenerset-" + strings.ToLower(strings.ReplaceAll(test.name, " ", "-")) + "-cert"
+			if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, listenerSetSecretName, hostname); err != nil {
+				t.Fatalf("Failed to create ListenerSet certificate secret: %v", err)
+			}
+
+			listenerSet := createListenerSet(t, gateway, listenerSetNamespace.Name, listenerSetName, hostname, listenerSetSecretName, "https", test.allowedRoutes)
+			assertListenerSetStatus(t, listenerSet, true)
+			httpRoute := createListenerSetHTTPRoute(t, routeName, test.routeNamespace, listenerSetName, listenerSetNamespace.Name, hostname, "allowed-routes-backend", "https")
+			assertListenerSetHTTPRouteAccepted(t, httpRoute, listenerSetName, test.expectAccepted)
+		})
+	}
+}
+
+// testGatewayAPIListenerSetDNSResolution verifies that a hostname in a ListenerSet
+// is covered by its parent Gateway's wildcard DNS and that a connection to the
+// resolved address reaches the Gateway load balancer.
+// Certificate management is not tested here, as it is handled elsewhere.
+func testGatewayAPIListenerSetDNSResolution(t *testing.T) {
+	if !isDNSManagementSupported(t) {
+		t.Skip("this test can only be executed on platforms that support managed DNS")
+	}
+
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("test-adopted-dns-"))
+	// This label is used later to identify the namespace selected by AllowedListeners.
+	labelNamespace(t, listenerSetNamespace, map[string]string{"name": "test-adopted-dns"})
+
+	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
+	if err != nil {
+		t.Fatalf("Failed to create gatewayclass: %v", err)
+	}
+
+	gatewayName := "gateway-listenerset-dns"
+	// Use a dedicated subdomain so this wildcard does not overlap the
+	// suite-scoped test-gateway (*.gws.<baseDomain>).
+	domain := "listenerset-dns." + dnsConfig.Spec.BaseDomain
+	gatewayWildcardHostname := fmt.Sprintf("*.%s", domain)
+	listenerHostname := fmt.Sprintf("test-adopted-dns.%s", domain)
 
 	gateway := &gatewayapiv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1559,85 +1946,189 @@ func testGatewayAPIListenerSetIgnored(t *testing.T) {
 			GatewayClassName: gatewayapiv1.ObjectName(gatewayClass.Name),
 			AllowedListeners: &gatewayapiv1.AllowedListeners{
 				Namespaces: &gatewayapiv1.ListenerNamespaces{
-					From: ptr.To(gatewayapiv1.NamespacesFromSame),
+					From: ptr.To(gatewayapiv1.NamespacesFromSelector),
+					Selector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"name": "test-adopted-dns"},
+					},
 				},
 			},
 			Listeners: []gatewayapiv1.Listener{{
-				Name:     "http",
-				Hostname: ptr.To(gatewayapiv1.Hostname(fmt.Sprintf("*.gwapi.%s", dnsConfig.Spec.BaseDomain))),
-				Port:     80,
-				Protocol: "HTTP",
+				Name:     "tls",
+				Hostname: ptr.To(gatewayapiv1.Hostname(gatewayWildcardHostname)),
+				Port:     443,
+				Protocol: gatewayapiv1.TLSProtocolType,
+				TLS: &gatewayapiv1.ListenerTLSConfig{
+					Mode: ptr.To(gatewayapiv1.TLSModePassthrough),
+				},
 			}},
 		},
 	}
-
-	// create gateway and wait for it to be programmed
-	t.Logf("Creating gateway %s", gatewayName)
-	if err := createWithRetryOnError(t, ctx, gateway, DefaultRetryTimeout); err != nil {
-		t.Fatalf("Failed to create gateway %s: %v", gatewayName, err)
+	if err := createWithRetryOnError(t, context.Background(), gateway, DefaultRetryTimeout); err != nil {
+		t.Fatalf("Failed to create Gateway %s: %v", gatewayName, err)
 	}
 	t.Cleanup(func() {
-		if err := kclient.Delete(context.Background(), gateway); err != nil {
-			if !errors.IsNotFound(err) {
-				t.Logf("Failed to delete gateway %v: %v", gatewayName, err)
-			}
+		if err := kclient.Delete(context.Background(), gateway); err != nil && !kerrors.IsNotFound(err) {
+			t.Logf("Failed to delete Gateway %s: %v", gatewayName, err)
 		}
 	})
-
-	if _, err = assertGatewaySuccessful(t, operatorcontroller.DefaultOperandNamespace, gatewayName); err != nil {
-		t.Fatalf("Failed to program gateway %s: %v", gatewayName, err)
+	if _, err := assertGatewaySuccessful(t, operatorcontroller.DefaultOperandNamespace, gatewayName); err != nil {
+		t.Fatalf("Failed to program Gateway %s: %v", gatewayName, err)
 	}
 
-	listenerSetName := "test-listenerset"
-	listenerSet := &gatewayapiv1.ListenerSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      listenerSetName,
-			Namespace: operatorcontroller.DefaultOperandNamespace,
+	listenerSet := buildListenerSetWithListeners(gateway, listenerSetNamespace.Name, "test-adopted-dns", []gatewayapiv1.ListenerEntry{{
+		Name:     "tls",
+		Hostname: ptr.To(gatewayapiv1.Hostname(listenerHostname)),
+		Port:     443,
+		Protocol: gatewayapiv1.TLSProtocolType,
+		TLS: &gatewayapiv1.ListenerTLSConfig{
+			Mode: ptr.To(gatewayapiv1.TLSModePassthrough),
 		},
-		Spec: gatewayapiv1.ListenerSetSpec{
-			ParentRef: gatewayapiv1.ParentGatewayReference{Name: gatewayapiv1.ObjectName(gatewayName), Namespace: ptr.To(gatewayapiv1.Namespace(operatorcontroller.DefaultOperandNamespace))},
-			Listeners: []gatewayapiv1.ListenerEntry{{
-				Name:     "http-app",
-				Hostname: ptr.To(gatewayapiv1.Hostname(fmt.Sprintf("app.gwapi.%s", dnsConfig.Spec.BaseDomain))),
-				Port:     80,
-				Protocol: "HTTP",
-			}},
+	}})
+	listenerSet = createListenerSetObject(t, listenerSet)
+	assertListenerSetStatus(t, listenerSet, true)
+
+	backendName := "listenerset-dns-backend"
+	backendSecretName := backendName + "-cert"
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, backendSecretName, listenerHostname); err != nil {
+		t.Fatalf("Failed to create TLSRoute backend certificate secret: %v", err)
+	}
+	createListenerSetTLSBackend(t, listenerSetNamespace.Name, backendName, backendSecretName)
+	tlsRoute := createListenerSetTLSRoute(t, "listenerset-dns-route", listenerSetNamespace.Name, listenerSet.Name, listenerSet.Namespace, listenerHostname, backendName, "tls")
+	assertListenerSetTLSRouteAccepted(t, tlsRoute, listenerSet.Name)
+
+	gatewayAddresses := waitForGatewayLoadBalancerAddresses(t, gateway)
+
+	// ListenerSet hostnames are covered by the parent Gateway's wildcard
+	// DNS record; they do not yet get their own DNSRecord.
+	gatewayWildcardDNSName := gatewayWildcardHostname + "."
+	gatewayWildcardDNSRecordName := operatorcontroller.GatewayDNSRecordName(gateway, gatewayWildcardDNSName)
+	// Ensure the parent Gateway's wildcard DNSRecord is published.
+	require.NoError(t, assertDNSRecord(t, gatewayWildcardDNSRecordName), "failed to ensure wildcard DNSRecord for Gateway listener")
+
+	gatewayWildcardDNSRecord := &iov1.DNSRecord{}
+	require.NoError(t, kclient.Get(t.Context(), gatewayWildcardDNSRecordName, gatewayWildcardDNSRecord), "failed to get wildcard DNSRecord for Gateway listener")
+	require.NotEmpty(t, gatewayWildcardDNSRecord.Spec.Targets, "wildcard DNSRecord for Gateway listener has no targets")
+	// The wildcard DNSRecord must target the Gateway load balancer.
+	require.Truef(
+		t,
+		containsAny(gatewayWildcardDNSRecord.Spec.Targets, gatewayAddresses),
+		"Gateway wildcard DNSRecord must target the Gateway load balancer; dnsRecordTargets=%v gatewayAddresses=%v",
+		gatewayWildcardDNSRecord.Spec.Targets,
+		gatewayAddresses,
+	)
+	// Ensure the ListenerSet hostname has no DNSRecord of its own.
+	require.NoError(t, assertExpectedDNSRecords(t, map[expectedDnsRecord]dnsRecordExpectation{
+		{dnsName: listenerHostname + ".", gatewayName: gateway.Name}: expectDNSRecordAbsent(),
+	}), "failed to ensure ListenerSet hostname has no DNSRecord")
+
+	t.Logf("Listener hostname under test: %s", listenerHostname)
+	// Ensure the hostname in the listenerSet resolves.
+	lsAddrs := assertDNSResolution(t, listenerHostname)
+	require.NotEmpty(t, lsAddrs, "failed to resolve the hostname %q in the ListenerSet", listenerHostname)
+
+	// A TLS handshake proves that traffic traverses the TLSRoute and reaches
+	// its backend; this can't be tested without a TLSRoute, because a routeless
+	// passthrough listener does not program Envoy.
+	require.NoError(t, assertListenerSetTLSCertificate(t, lsAddrs, listenerHostname, listenerHostname))
+	t.Logf("Successfully completed ListenerSet connection via Gateway wildcard hostname resolution")
+}
+
+func testGatewayAPIListenerSetLongestMatchingSNI(t *testing.T) {
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("listenerset-sni-"))
+
+	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
+	if err != nil {
+		t.Fatalf("Failed to create gatewayclass: %v", err)
+	}
+
+	gateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-sni", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{
+			From: ptr.To(gatewayapiv1.NamespacesFromAll),
 		},
-	}
-	if err := createWithRetryOnError(t, ctx, listenerSet, DefaultRetryTimeout); err != nil {
-		t.Fatalf("Failed to create ListenerSet %s: %v", listenerSetName, err)
-	}
-	t.Cleanup(func() {
-		if err := kclient.Delete(context.Background(), listenerSet); err != nil {
-			if !errors.IsNotFound(err) {
-				t.Logf("Failed to delete ListenerSet %v: %v", listenerSetName, err)
-			}
-		}
 	})
-	nsName := types.NamespacedName{Namespace: listenerSet.Namespace, Name: listenerSet.Name}
-	observed := false
-	if err := wait.PollUntilContextTimeout(ctx, 5*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, listenerSet); err != nil {
-			t.Logf("Failed to get ListenerSet %v: %v; retrying...", listenerSet.Namespace, err)
-			return false, nil
-		}
-		observed = true
 
-		if condutils.IsStatusConditionTrue(listenerSet.Status.Conditions, string(gatewayapiv1.ListenerSetConditionAccepted)) {
-			return false, fmt.Errorf("ListenerSet Accepted condition unexpectedly became true")
-		}
-		if condutils.IsStatusConditionTrue(listenerSet.Status.Conditions, string(gatewayapiv1.ListenerSetConditionProgrammed)) {
-			return false, fmt.Errorf("ListenerSet Programmed condition unexpectedly became true")
-		}
-		t.Logf("Neither ListenerSet Condition has become true. Current status: %v", listenerSet.Status.Conditions)
-		return false, nil
-	}); err != nil && !wait.Interrupted(err) {
-		t.Fatalf("unexpected error: %v", err)
+	// Use a dedicated subdomain so this wildcard does not overlap the
+	// suite-scoped test-gateway (*.gws.<baseDomain>).
+	domain := fmt.Sprintf("listenerset-sni.%s", dnsConfig.Spec.BaseDomain)
+	wildcardHostname := fmt.Sprintf("*.%s", domain)
+	exactHostname := fmt.Sprintf("app.%s", domain)
+
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, "listenerset-wildcard-sni-cert", wildcardHostname); err != nil {
+		t.Fatalf("Failed to create wildcard ListenerSet certificate secret: %v", err)
 	}
-	if !observed {
-		t.Fatalf("ListenerSet was never successfully read during polling")
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, "listenerset-exact-sni-cert", exactHostname); err != nil {
+		t.Fatalf("Failed to create exact-hostname ListenerSet certificate secret: %v", err)
 	}
 
+	wildcardListenerSet := createListenerSet(t, gateway, listenerSetNamespace.Name, "listenerset-wildcard-sni", wildcardHostname, "listenerset-wildcard-sni-cert", "https", nil)
+	assertListenerSetStatus(t, wildcardListenerSet, true)
+
+	exactListenerSet := createListenerSet(t, gateway, listenerSetNamespace.Name, "listenerset-exact-sni", exactHostname, "listenerset-exact-sni-cert", "https", nil)
+	assertListenerSetStatus(t, exactListenerSet, true)
+
+	// Both ListenerSets attach to the same parent Gateway. The Gateway merges
+	// their listeners, and certificate selection must prefer the exact
+	// hostname over the wildcard hostname during a TLS handshake.
+	assertGatewayAttachedListenerSets(t, gateway, 2)
+
+	gatewayAddresses := waitForGatewayLoadBalancerAddresses(t, gateway)
+	var resolvedAddresses []string
+	for _, gatewayAddress := range gatewayAddresses {
+		resolvedAddresses = append(resolvedAddresses, assertDNSResolution(t, gatewayAddress)...)
+	}
+	t.Logf("Successfully resolved gateway addresses: %v", resolvedAddresses)
+
+	require.NotEmpty(t, resolvedAddresses, "failed to resolve Gateway load-balancer addresses %v", gatewayAddresses)
+	// Handshake with the exact hostname matches returned certificate's hostname and common name (not the wildcard hostname).
+	require.NoError(t, assertListenerSetTLSCertificate(t, resolvedAddresses, exactHostname, exactHostname))
+	// Handshake with another hostname only matches wildcard certificate.
+	require.NoError(t, assertListenerSetTLSCertificate(t, resolvedAddresses, fmt.Sprintf("other.%s", domain), wildcardHostname))
+	t.Logf("Successfully verified that ListenerSet longest matching SNI prevails")
+}
+
+func testGatewayAPIListenerSetConflictedConditions(t *testing.T) {
+	listenerSetNamespace := createNamespace(t, names.SimpleNameGenerator.GenerateName("listenerset-conflict-"))
+
+	gatewayClass, err := createGatewayClass(t, operatorcontroller.OpenShiftDefaultGatewayClassName, operatorcontroller.OpenShiftGatewayClassControllerName)
+	if err != nil {
+		t.Fatalf("Failed to create gatewayclass: %v", err)
+	}
+
+	gateway := createListenerSetGateway(t, gatewayClass, "gateway-listenerset-conflict", &gatewayapiv1.AllowedListeners{
+		Namespaces: &gatewayapiv1.ListenerNamespaces{
+			From: ptr.To(gatewayapiv1.NamespacesFromAll),
+		},
+	})
+	domain := "gws." + dnsConfig.Spec.BaseDomain
+	hostnameConflict := fmt.Sprintf("hostname-conflict.%s", domain)
+	hostnameConflictSecret := "listenerset-hostname-conflict-cert"
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, hostnameConflictSecret, hostnameConflict); err != nil {
+		t.Fatalf("Failed to create hostname-conflict certificate secret: %v", err)
+	}
+	firstHostnameListenerSet := createListenerSetWithListeners(t, gateway, listenerSetNamespace.Name, "listenerset-hostname-conflict-first", []gatewayapiv1.ListenerEntry{
+		buildHTTPSListenerEntry("https-first", hostnameConflict, hostnameConflictSecret, 8081, nil),
+	})
+	secondHostnameListenerSet := createListenerSetWithListeners(t, gateway, listenerSetNamespace.Name, "listenerset-hostname-conflict-second", []gatewayapiv1.ListenerEntry{
+		buildHTTPSListenerEntry("https-second", hostnameConflict, hostnameConflictSecret, 8081, nil),
+	})
+	// The first should not be conflicted, but the second should be conflicted.
+	assertListenerSetNotConflicted(t, firstHostnameListenerSet, "https-first")
+	assertListenerSetConflictedReason(t, secondHostnameListenerSet, "https-second", gatewayapiv1.ListenerEntryReasonHostnameConflict)
+
+	protocolConflictHostname := fmt.Sprintf("protocol-conflict.%s", domain)
+	protocolConflictSecret := "listenerset-protocol-conflict-cert"
+	if _, err := ensureGatewayTLSSecret(t, listenerSetNamespace.Name, protocolConflictSecret, protocolConflictHostname); err != nil {
+		t.Fatalf("Failed to create protocol-conflict certificate secret: %v", err)
+	}
+	protocolConflictListenerSet := createListenerSetWithListeners(t, gateway, listenerSetNamespace.Name, "listenerset-protocol-conflict", []gatewayapiv1.ListenerEntry{
+		buildHTTPListenerEntry("http", protocolConflictHostname, 8082),
+		buildHTTPSListenerEntry("https", protocolConflictHostname, protocolConflictSecret, 8082, nil),
+	})
+	// The listener with protocol http should not be conflicted,
+	// but the one with protocol https should be conflicted.
+	assertListenerSetNotConflicted(t, protocolConflictListenerSet, "http")
+	assertListenerSetConflictedReason(t, protocolConflictListenerSet, "https", gatewayapiv1.ListenerEntryReasonProtocolConflict)
+	// Istio does not currently implement the ListenerConflict reason.
 }
 
 // testOperatorDegradedCondition verifies that unmanaged Gateway API CRDs affect
@@ -1658,7 +2149,7 @@ func testOperatorDegradedCondition(t *testing.T) {
 
 	// Create test CRDs to check if the ingress cluster operator
 	// transitions to the Degraded state.
-	bypassVAP(t, ensureTestCRDs)
+	ensureTestCRDs(t)
 	expectedDegraded = []configv1.ClusterOperatorStatusCondition{
 		{
 			Type:   configv1.OperatorDegraded,
@@ -1672,7 +2163,7 @@ func testOperatorDegradedCondition(t *testing.T) {
 
 	// Remove the experimental CRDs to checks that the ingress cluster operator
 	// recovers from the Degraded state.
-	bypassVAP(t, deleteTestCRDs)
+	deleteTestCRDs(t)
 	expectedDegraded = []configv1.ClusterOperatorStatusCondition{
 		{
 			Type:   configv1.OperatorDegraded,
@@ -1700,9 +2191,10 @@ func ensureCRDs(t *testing.T) {
 // deleteCRDs deletes Gateway API custom resource definitions.
 func deleteCRDs(t *testing.T) {
 	t.Helper()
+	crdClient := gatewayAPICRDClient(t)
 
 	for _, crdName := range crdNames {
-		err := deleteExistingCRD(t, crdName)
+		err := deleteExistingCRD(t, crdClient, crdName)
 		if err != nil {
 			t.Errorf("failed to delete crd %s: %v", crdName, err)
 		}
@@ -1749,9 +2241,10 @@ func ensureGatewayObjectCreation(t *testing.T, ns *corev1.Namespace) error {
 // deleteTestCRDs deletes test Gateway API custom resource definitions.
 func deleteTestCRDs(t *testing.T) {
 	t.Helper()
+	crdClient := gatewayAPICRDClient(t)
 
 	for _, crdName := range testCRDNames {
-		err := deleteExistingCRD(t, crdName)
+		err := deleteExistingCRD(t, crdClient, crdName)
 		if err != nil {
 			t.Errorf("failed to delete crd %s: %v", crdName, err)
 		}
@@ -1760,8 +2253,9 @@ func deleteTestCRDs(t *testing.T) {
 
 // ensureTestCRDs creates test Gateway API custom resource definitions.
 func ensureTestCRDs(t *testing.T) {
+	crdClient := gatewayAPICRDClient(t)
 	for _, crdName := range testCRDNames {
-		if _, err := createCRD(t, crdName); err != nil {
+		if _, err := createCRD(t, crdClient, crdName); err != nil {
 			t.Fatalf("failed to create test crd %q: %v", crdName, err)
 		} else {
 			t.Logf("created test crd %q", crdName)
@@ -1814,122 +2308,6 @@ func ensureGatewayObjectSuccess(t *testing.T, ns *corev1.Namespace) []string {
 	return errs
 }
 
-// testListenerSetNotAccepted verifies that a ListenerSet targeting an
-// OpenShift-managed Gateway gets Accepted=False and that the Prometheus
-// metric is set and cleaned up on both ListenerSet deletion and Gateway
-// deletion.
-func testListenerSetNotAccepted(t *testing.T) {
-	gwName := names.SimpleNameGenerator.GenerateName("test-ls-gw-")
-	gw := &gatewayapiv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      gwName,
-			Namespace: operatorcontroller.DefaultOperandNamespace,
-		},
-		Spec: gatewayapiv1.GatewaySpec{
-			GatewayClassName: operatorcontroller.OpenShiftDefaultGatewayClassName,
-			Listeners: []gatewayapiv1.Listener{
-				{
-					Name:     "http",
-					Port:     80,
-					Protocol: gatewayapiv1.HTTPProtocolType,
-				},
-			},
-		},
-	}
-	t.Logf("creating Gateway %s/%s", gw.Namespace, gw.Name)
-	if err := kclient.Create(t.Context(), gw); err != nil {
-		t.Fatalf("failed to create Gateway: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := kclient.Delete(context.Background(), gw); err != nil {
-			if !errors.IsNotFound(err) {
-				t.Logf("failed to delete Gateway: %v", err)
-			}
-		}
-	})
-
-	createListenerSet := func(name string) *gatewayapiv1.ListenerSet {
-		ls := &gatewayapiv1.ListenerSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: operatorcontroller.DefaultOperandNamespace,
-			},
-			Spec: gatewayapiv1.ListenerSetSpec{
-				ParentRef: gatewayapiv1.ParentGatewayReference{
-					Name: gatewayapiv1.ObjectName(gwName),
-				},
-				Listeners: []gatewayapiv1.ListenerEntry{
-					{
-						Name:     "test-listener",
-						Port:     8443,
-						Protocol: gatewayapiv1.HTTPSProtocolType,
-					},
-				},
-			},
-		}
-		t.Logf("creating ListenerSet %s/%s targeting gateway %s", ls.Namespace, ls.Name, gwName)
-		if err := kclient.Create(t.Context(), ls); err != nil {
-			t.Fatalf("failed to create ListenerSet: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := kclient.Delete(context.Background(), ls); err != nil {
-				if !errors.IsNotFound(err) {
-					t.Logf("failed to delete ListenerSet: %v", err)
-				}
-			}
-		})
-		return ls
-	}
-
-	ls1Name := names.SimpleNameGenerator.GenerateName("test-listenerset-")
-	ls2Name := names.SimpleNameGenerator.GenerateName("test-listenerset-")
-	ls1 := createListenerSet(ls1Name)
-	ls2 := createListenerSet(ls2Name)
-
-	for _, ls := range []*gatewayapiv1.ListenerSet{ls1, ls2} {
-		t.Logf("verifying ListenerSet %s gets Accepted=False", ls.Name)
-		nsName := types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}
-		lsCopy := ls
-		assert.Eventually(t, func() bool {
-			if err := kclient.Get(t.Context(), nsName, lsCopy); err != nil {
-				t.Logf("failed to get ListenerSet: %v", err)
-				return false
-			}
-			cond := condutils.FindStatusCondition(lsCopy.Status.Conditions, string(gatewayapiv1.ListenerSetConditionAccepted))
-			if cond == nil {
-				return false
-			}
-			return cond.Status == metav1.ConditionFalse && cond.Reason == listenersetstatuscontroller.ReasonUnsupportedByController
-		}, 2*time.Minute, 2*time.Second, "ListenerSet %s did not get Accepted=False", ls.Name)
-	}
-
-	prometheusClient := createPrometheusClient(t)
-	metricQuery1 := fmt.Sprintf(`ingress_operator_listenerset_on_managed_gateway{listenerset_name="%s",listenerset_namespace="%s"}`, ls1Name, operatorcontroller.DefaultOperandNamespace)
-	metricQuery2 := fmt.Sprintf(`ingress_operator_listenerset_on_managed_gateway{listenerset_name="%s",listenerset_namespace="%s"}`, ls2Name, operatorcontroller.DefaultOperandNamespace)
-
-	t.Log("verifying Prometheus metrics are set for both ListenerSets")
-	assertMetricValue(t, prometheusClient, metricQuery1, 1, "Prometheus metric was not set for ListenerSet 1")
-	assertMetricValue(t, prometheusClient, metricQuery2, 1, "Prometheus metric was not set for ListenerSet 2")
-
-	// Delete ListenerSet 1 directly and verify its metric is cleaned up.
-	t.Logf("deleting ListenerSet %s and verifying metric cleanup", ls1Name)
-	if err := kclient.Delete(t.Context(), ls1); err != nil {
-		if !errors.IsNotFound(err) {
-			t.Fatalf("failed to delete ListenerSet: %v", err)
-		}
-	}
-	assertMetricGone(t, prometheusClient, metricQuery1, "Prometheus metric was not cleaned up after ListenerSet deletion")
-
-	// Delete the Gateway and verify ListenerSet 2's metric is also cleaned up.
-	t.Logf("deleting Gateway %s and verifying ListenerSet %s metric cleanup", gwName, ls2Name)
-	if err := kclient.Delete(t.Context(), gw); err != nil {
-		if !errors.IsNotFound(err) {
-			t.Fatalf("failed to delete Gateway: %v", err)
-		}
-	}
-	assertMetricGone(t, prometheusClient, metricQuery2, "Prometheus metric was not cleaned up after Gateway deletion")
-}
-
 func createPrometheusClient(t *testing.T) prometheusv1.API {
 	t.Helper()
 	kubeConfig, err := config.GetConfig()
@@ -1954,7 +2332,7 @@ func createPrometheusClient(t *testing.T) prometheusv1.API {
 func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expected float64, msg string) {
 	t.Helper()
 	assert.Eventually(t, func() bool {
-		result, _, err := client.Query(t.Context(), query, time.Now())
+		result, _, _, err := client.Query(t.Context(), query, time.Now())
 		if err != nil {
 			t.Logf("failed to query Prometheus: %v", err)
 			return false
@@ -1976,7 +2354,7 @@ func assertMetricValue(t *testing.T, client prometheusv1.API, query string, expe
 func assertMetricGone(t *testing.T, client prometheusv1.API, query string, msg string) {
 	t.Helper()
 	assert.Eventually(t, func() bool {
-		result, _, err := client.Query(t.Context(), query, time.Now())
+		result, _, _, err := client.Query(t.Context(), query, time.Now())
 		if err != nil {
 			t.Logf("failed to query Prometheus: %v", err)
 			return false

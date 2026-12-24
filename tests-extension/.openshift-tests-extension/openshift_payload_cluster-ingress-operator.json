@@ -1,0 +1,1169 @@
+[
+  {
+    "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure required CRDs should already be installed [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/gatewayapi.go:18",
+      "test/gatewayapi.go:36",
+      "test/gatewayapi.go:43",
+      "test/gatewayapi.go:44"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure existing CRDs can not be deleted [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/gatewayapi.go:18",
+      "test/gatewayapi.go:36",
+      "test/gatewayapi.go:43",
+      "test/gatewayapi.go:54"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure existing CRDs can not be updated [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/gatewayapi.go:18",
+      "test/gatewayapi.go:36",
+      "test/gatewayapi.go:43",
+      "test/gatewayapi.go:64"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure CRD of standard group can not be created [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/gatewayapi.go:18",
+      "test/gatewayapi.go:36",
+      "test/gatewayapi.go:43",
+      "test/gatewayapi.go:79"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure CRD of experimental group is not installed [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/gatewayapi.go:18",
+      "test/gatewayapi.go:36",
+      "test/gatewayapi.go:43",
+      "test/gatewayapi.go:89"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups managed through the IngressController spec provisions a LoadBalancer service with the specified security group [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/lb_security_groups.go:40",
+      "test/lb_security_groups.go:41",
+      "test/lb_security_groups.go:52",
+      "test/lb_security_groups.go:93"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups managed through the IngressController spec effectuates an update to the security groups [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/lb_security_groups.go:40",
+      "test/lb_security_groups.go:41",
+      "test/lb_security_groups.go:52",
+      "test/lb_security_groups.go:100"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups managed through the IngressController spec removes the security groups using the auto-delete-load-balancer annotation [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/lb_security_groups.go:40",
+      "test/lb_security_groups.go:41",
+      "test/lb_security_groups.go:52",
+      "test/lb_security_groups.go:122"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups managed through the IngressController spec reflects the effective security groups in the IngressController status [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/lb_security_groups.go:40",
+      "test/lb_security_groups.go:41",
+      "test/lb_security_groups.go:52",
+      "test/lb_security_groups.go:129"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups set directly on the LoadBalancer service (unmanaged) preserves a security groups annotation and reconciles once the spec matches [Suite:openshift/conformance/parallel]",
+    "labels": {},
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/lb_security_groups.go:40",
+      "test/lb_security_groups.go:134",
+      "test/lb_security_groups.go:141",
+      "test/lb_security_groups.go:174"
+    ],
+    "lifecycle": "blocking",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-CLB IngressController sets the expected endpoint publishing strategy for the cluster platform [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-21599": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/cloud_load_balancer.go:26",
+      "test/qe/cloud_load_balancer.go:33",
+      "test/qe/cloud_load_balancer.go:54"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-CLB Switching an AWS load balancer between Classic and NLB requires service recreation [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-52837": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NonAWSPlatform]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/cloud_load_balancer.go:26",
+      "test/qe/cloud_load_balancer.go:33",
+      "test/qe/cloud_load_balancer.go:80"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!(platform==\"aws\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-CLB IngressController supports multiple CIDR blocks in one Azure NSG rule [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-72126": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:IPv6]": {},
+      "[Skipped:NonAzurePlatform]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/cloud_load_balancer.go:26",
+      "test/qe/cloud_load_balancer.go:33",
+      "test/qe/cloud_load_balancer.go:115"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "((topology==\"External\") || (!(platform==\"azure\"))) || (networkStack==\"ipv6\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-CLB AWS NLB supports selecting subnets [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-75440": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NonAWSPlatform]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/cloud_load_balancer.go:26",
+      "test/qe/cloud_load_balancer.go:33",
+      "test/qe/cloud_load_balancer.go:143"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!(platform==\"aws\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-CLB AWS NLB allocates and updates Elastic IP allocations [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-75499": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NonAWSPlatform]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/cloud_load_balancer.go:26",
+      "test/qe/cloud_load_balancer.go:33",
+      "test/qe/cloud_load_balancer.go:174"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!(platform==\"aws\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Ensure that RBAC works correctly for gatewayAPI resources for unprivileged users [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-81976": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:50"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI View metrics showing who is using Gateway API [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-86110": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:122"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_GatewayAPI Verify HorizontalPodAutoscaler is configured correctly for Gateway API based on infrastructure topology [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-88574": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/gatewayapicontroller.go:28",
+      "test/qe/gatewayapicontroller.go:36",
+      "test/qe/gatewayapicontroller.go:184"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Setting route.openshift.io/termination annotation to Edge/Passthrough/Reencrypt in ingress resource [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Setting route.openshift.io/termination annotation to Edge/Passthrough/Reencrypt in ingress resource [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-33960": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:94"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress use IngressClass controller for ingress-to-route [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router use IngressClass controller for ingress-to-route [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-41109": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:161"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress host name of the route depends on the subdomain if provided [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router host name of the route depends on the subdomain if provided [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-51148": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:193"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress different router deployment with same route using subdomain [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router different router deployment with same route using subdomain [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-51429": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:256"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!optionalCapabilities.exists(oc, oc==\"ImageRegistry\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Router deployment using different shard with same subdomain [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Router deployment using different shard with same subdomain [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-51437": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:300"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!optionalCapabilities.exists(oc, oc==\"ImageRegistry\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Deletion of default router service is recovered [Disruptive]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Deletion of default router service is recovered [Disruptive]",
+    "labels": {
+      "OCP-56228": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:363"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Azure external and internal load balancer services receive IPs [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Azure external and internal load balancer services receive IPs [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-57089": {},
+      "[Skipped:NoImageRegistry]": {},
+      "[Skipped:NonAzurePlatform]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:392"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")) || (!(platform==\"azure\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress component route hostname is RFC compliant [Serial] [Suite:openshift/conformance/serial]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router component route hostname is RFC compliant [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-57370": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:448"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Ingress operator is enabled as an optional component [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress operator is enabled as an optional component [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-73619": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:525"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress router rejects invalid certificate content on ingress [Serial] [Suite:openshift/conformance/serial]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router router rejects invalid certificate content on ingress [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-85280": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:544"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress Propagate ingress labels to generated routes [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Propagate ingress labels to generated routes [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-85950": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:573"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress destination-ca-certificate-secret annotation uses an Opaque destination CA certificate [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-50842": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:632"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!optionalCapabilities.exists(oc, oc==\"ImageRegistry\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress destination-ca-certificate-secret annotation uses a TLS destination CA certificate [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-51980": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress.go:46",
+      "test/qe/ingress.go:54",
+      "test/qe/ingress.go:639"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (!optionalCapabilities.exists(oc, oc==\"ImageRegistry\"))"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator misc tests for ingress operator [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router misc tests for ingress operator [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-26150": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:59"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator The nodeSelector and tolerations of router deployment are controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router The nodeSelector and tolerations of router deployment are controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-22633": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:83"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator The namespaceSelector of router is controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router The namespaceSelector of router is controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-22636": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:135"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator The routeSelector of router is controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router The routeSelector of router is controlled by ingresscontroller [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-22637": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:193"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Ingress Controller sets allowPrivilegeEscalation on the haproxy container in the router deployment [Serial] [Suite:openshift/conformance/serial]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress Controller sets allowPrivilegeEscalation on the haproxy container in the router deployment [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-56772": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:258"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator matchExpressions for routeSelector defined in an ingress-controller [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router matchExpressions for routeSelector defined in an ingress-controller [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-60012": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:301"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator matchExpressions for namespaceSelector defined in an ingress-controller [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router matchExpressions for namespaceSelector defined in an ingress-controller [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-60013": {},
+      "[Skipped:NoImageRegistry]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:394"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "!optionalCapabilities.exists(oc, oc==\"ImageRegistry\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator openshift ingress operator is failing to update router-certs [Serial] [Suite:openshift/conformance/serial]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router openshift ingress operator is failing to update router-certs [Serial] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "OCP-62530": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:491"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Cluster ingress health checks and routes fail on swapping application router between public and private [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Cluster ingress health checks and routes fail on swapping application router between public and private [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-63832": {},
+      "[Skipped:Disconnected]": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:542"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "(topology==\"External\") || (externalConnectivity==\"Disconnected\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Ingress operator support for private hosted zones in Shared VPC clusters [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress operator support for private hosted zones in Shared VPC clusters [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-64611": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:606"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Ingress Operator should not remain progressing after a clientca-configmap or service port change [Disruptive]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress Operator should not remain progressing after a clientca-configmap or service port change [Disruptive]",
+    "labels": {
+      "OCP-75907": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:738"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator http2 connection coalescing component routing should not be broken with single certificate [Disruptive]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router http2 connection coalescing component routing should not be broken with single certificate [Disruptive]",
+    "labels": {
+      "OCP-75908": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:858"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Ingress Operator should not remain progressing from repeated internal service or router deployment updates [Disruptive]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Ingress Operator should not remain progressing from repeated internal service or router deployment updates [Disruptive]",
+    "labels": {
+      "OCP-75909": {},
+      "[Skipped:HyperShift]": {},
+      "[Skipped:baremetal]": {},
+      "[Skipped:vsphere]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:954"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "((topology==\"External\") || (platform==\"baremetal\")) || (platform==\"vsphere\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Ingress-Operator Router should support SHA1 CA certificates in the default certificate chain [Suite:openshift/conformance/parallel]",
+    "originalName": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Router Router should support SHA1 CA certificates in the default certificate chain [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-77283": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/ingress_operator.go:24",
+      "test/qe/ingress_operator.go:32",
+      "test/qe/ingress_operator.go:1040"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")"
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Route-TLS IngressController tlsSecurityProfile can be updated [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-25702": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:45"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Route-TLS IngressController tlsSecurityProfile can be set to Modern TLSv1.3 [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-43284": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:111"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge Component_Route-TLS ROUTER_CURVES configures post-quantum cryptography curves [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-88875": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tls.go:17",
+      "test/qe/tls.go:25",
+      "test/qe/tls.go:148"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning IngressController tuningOptions configure HAProxy header buffers [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-40747": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:41"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning The threadCount parameter controls HAProxy nbthread [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-41110": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:84"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure TCP client and server timeouts [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-43105": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:106"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure TLS inspect delay [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-43113": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:127"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure router backend check interval [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-50662": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:141"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure ROUTER_MAX_CONNECTIONS [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-50926": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:174"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure HAProxy reload interval [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-53605": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:205"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning Default HAProxy maxconn is 50000 [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-55367": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:238"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  },
+  {
+    "name": "[sig-network-edge][OTP][Level0][Feature:Router][apigroup:config.openshift.io][apigroup:operator.openshift.io] Network_Edge Component_Route-Tuning TuningOptions configure HTTP keep-alive timeout [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "OCP-86153": {},
+      "[Skipped:HyperShift]": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/qe/tuning.go:18",
+      "test/qe/tuning.go:26",
+      "test/qe/tuning.go:274"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {
+      "include": "apiGroups.exists(api, api==\"config.openshift.io\")",
+      "exclude": "topology==\"External\""
+    }
+  }
+]

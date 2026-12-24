@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	configv1 "github.com/openshift/api/config/v1"
+	"github.com/openshift/api/features"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	routev1 "github.com/openshift/api/route/v1"
 
@@ -393,4 +395,109 @@ func TestCanaryWithMTLS(t *testing.T) {
 	} else {
 		t.Fatalf("Expected poll to time out.")
 	}
+}
+
+// TestCanaryNodePlacementTolerations verifies that canary node placement
+// tolerations configured on the cluster ingress config are applied to the
+// canary daemonset, and that clearing them removes them from the daemonset.
+//
+// This is a serial test because it modifies the cluster ingress config.
+func TestCanaryNodePlacementTolerations(t *testing.T) {
+	enabled, err := isFeatureGateEnabled(features.FeatureGateIngressCanaryNodePlacement)
+	if err != nil {
+		t.Fatalf("Failed to check the IngressCanaryNodePlacement feature gate: %v", err)
+	}
+	if !enabled {
+		t.Skip("Skipping TestCanaryNodePlacementTolerations as IngressCanaryNodePlacement is disabled")
+	}
+
+	if err := waitForIngressControllerCondition(t, kclient, 5*time.Minute, defaultName, defaultAvailableConditions...); err != nil {
+		t.Fatalf("Failed to observe expected conditions: %v", err)
+	}
+
+	toleration := operatorv1.CanaryToleration{
+		Key:      "example.com/canary-node-placement-e2e",
+		Operator: operatorv1.CanaryTolerationOperatorExists,
+		Effect:   operatorv1.CanaryTolerationEffectNoSchedule,
+	}
+	expected := corev1.Toleration{
+		Key:      toleration.Key,
+		Operator: corev1.TolerationOpExists,
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+
+	// Save the original canary node placement tolerations so they can be
+	// restored at the end of the test.
+	ingress := &operatorv1.Ingress{}
+	if err := wait.PollImmediate(1*time.Second, 1*time.Minute, func() (bool, error) {
+		if err := kclient.Get(context.TODO(), types.NamespacedName{Name: ingressCRName}, ingress); err != nil {
+			t.Logf("Failed to get ingress config: %v; retrying...", err)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Failed to get ingress config: %v", err)
+	}
+	originalTolerations := ingress.Spec.Canary.NodePlacement.Tolerations
+	t.Cleanup(func() {
+		setCanaryNodePlacementTolerations(t, originalTolerations)
+	})
+
+	t.Log("Setting a canary node placement toleration on the ingress config...")
+	setCanaryNodePlacementTolerations(t, []operatorv1.CanaryToleration{toleration})
+
+	t.Log("Waiting for the canary daemonset to gain the toleration...")
+	if err := waitForCanaryDaemonSetToleration(t, 2*time.Minute, expected, true); err != nil {
+		t.Fatalf("Failed to observe the toleration on the canary daemonset: %v", err)
+	}
+
+	t.Log("Clearing the canary node placement tolerations...")
+	setCanaryNodePlacementTolerations(t, nil)
+
+	t.Log("Waiting for the canary daemonset to lose the toleration...")
+	if err := waitForCanaryDaemonSetToleration(t, 2*time.Minute, expected, false); err != nil {
+		t.Fatalf("Failed to observe the toleration removed from the canary daemonset: %v", err)
+	}
+}
+
+// setCanaryNodePlacementTolerations sets
+// spec.canary.nodePlacement.tolerations on the cluster ingress config,
+// retrying on conflict.
+func setCanaryNodePlacementTolerations(t *testing.T, tolerations []operatorv1.CanaryToleration) {
+	t.Helper()
+	name := types.NamespacedName{Name: ingressCRName}
+	if err := wait.PollImmediate(1*time.Second, 1*time.Minute, func() (bool, error) {
+		ingress := &operatorv1.Ingress{}
+		if err := kclient.Get(context.TODO(), name, ingress); err != nil {
+			t.Logf("Failed to get ingress config: %v; retrying...", err)
+			return false, nil
+		}
+		ingress.Spec.Canary.NodePlacement.Tolerations = tolerations
+		if err := kclient.Update(context.TODO(), ingress); err != nil {
+			t.Logf("Failed to update ingress config: %v; retrying...", err)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Failed to set canary node placement tolerations: %v", err)
+	}
+}
+
+// waitForCanaryDaemonSetToleration waits for the canary daemonset to have or
+// lack the given toleration.
+func waitForCanaryDaemonSetToleration(t *testing.T, timeout time.Duration, toleration corev1.Toleration, want bool) error {
+	name := controller.CanaryDaemonSetName()
+	return wait.PollImmediate(1*time.Second, timeout, func() (bool, error) {
+		daemonset := &appsv1.DaemonSet{}
+		if err := kclient.Get(context.TODO(), name, daemonset); err != nil {
+			t.Logf("Failed to get daemonset %s: %v; retrying...", name, err)
+			return false, nil
+		}
+		for _, dsToleration := range daemonset.Spec.Template.Spec.Tolerations {
+			if cmp.Equal(dsToleration, toleration) {
+				return want, nil
+			}
+		}
+		return !want, nil
+	})
 }

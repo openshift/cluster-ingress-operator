@@ -43,6 +43,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
@@ -1269,6 +1270,13 @@ func TestInternalLoadBalancer(t *testing.T) {
 		t.Fatalf("failed to observe expected conditions: %v", err)
 	}
 
+	// Capture the deployment's state now so we can assert the Ingress Controller
+	// deployment wasn't updated during the lifetime of the test. 5s is a heuristic
+	// margin for the ingress controller to react after the last Service update.
+	captured, err := captureObject(context.Background(), &appsv1.Deployment{}, controller.RouterDeploymentName(ic))
+	require.NoError(t, err)
+	defer captured.verifyGeneration(context.Background(), t, 5*time.Second)
+
 	lbService := &corev1.Service{}
 	if err := kclient.Get(context.TODO(), controller.LoadBalancerServiceName(ic), lbService); err != nil {
 		t.Fatalf("failed to get LoadBalancer service: %v", err)
@@ -1428,6 +1436,14 @@ func TestAWSResourceTagsChanged(t *testing.T) {
 			Name:      defaultName.Name,
 		},
 	}
+
+	// Capture the deployment's state now so we can assert the Ingress Controller
+	// deployment wasn't updated during the lifetime of the test. 5s is a heuristic
+	// margin for the ingress controller to react after the last infrastructure update.
+	captured, err := captureObject(context.Background(), &appsv1.Deployment{}, controller.RouterDeploymentName(defaultIC))
+	require.NoError(t, err)
+	defer captured.verifyGeneration(context.Background(), t, 5*time.Second)
+
 	awsLBAdditionalResourceTags := "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags"
 
 	// Save a copy of the original infraConfig, to revert changes before exiting.
@@ -1447,7 +1463,7 @@ func TestAWSResourceTagsChanged(t *testing.T) {
 		{Key: "Key2", Value: "Value2"},
 	}
 	t.Logf("Updating AWS ResourceTags in the cluster infrastructure config: %v", initialTags)
-	err := updateInfrastructureConfigStatusWithRetryOnConflict(t, 5*time.Minute, configClient, func(infra *configv1.Infrastructure) *configv1.Infrastructure {
+	err = updateInfrastructureConfigStatusWithRetryOnConflict(t, 5*time.Minute, configClient, func(infra *configv1.Infrastructure) *configv1.Infrastructure {
 		if infra.Status.PlatformStatus == nil {
 			infra.Status.PlatformStatus = &configv1.PlatformStatus{}
 		}
@@ -2119,8 +2135,15 @@ func TestNodePortServiceEndpointPublishingStrategy(t *testing.T) {
 	}
 	err := waitForIngressControllerCondition(t, kclient, 5*time.Minute, name, conditions...)
 	if err != nil {
-		t.Errorf("failed to observe expected conditions: %v", err)
+		t.Fatalf("failed to observe expected conditions: %v", err)
 	}
+
+	// Capture the deployment's state now so we can assert the Ingress Controller
+	// deployment wasn't updated during the lifetime of the test. 5s is a heuristic
+	// margin for the ingress controller to react after the last Service update.
+	captured, err := captureObject(context.Background(), &appsv1.Deployment{}, controller.RouterDeploymentName(ing))
+	require.NoError(t, err)
+	defer captured.verifyGeneration(context.Background(), t, 5*time.Second)
 
 	// Make sure the ingresscontroller has a nodeport service
 	// with the expected ports.
@@ -2172,9 +2195,11 @@ func TestNodePortServiceEndpointPublishingStrategy(t *testing.T) {
 }
 
 // TestTLSSecurityProfile creates an ingresscontroller with no explicit TLS
-// profile, then verifies that the operator sets the default "Intermediate" TLS
-// profile, then updates the ingresscontroller to use a custom TLS profile, and
-// then verifies that the operator reflects the custom profile in its status.
+// profile, then verifies that the operator sets the TLS profile inherited from
+// the cluster APIServer config (or the default "Intermediate" TLS profile if the
+// APIServer config does not specify one), then updates the ingresscontroller to
+// use a custom TLS profile, and then verifies that the operator reflects the
+// custom profile in its status.
 func TestTLSSecurityProfile(t *testing.T) {
 	t.Parallel()
 	name := types.NamespacedName{Namespace: operatorNamespace, Name: "testtlssecurityprofile"}
@@ -2194,7 +2219,18 @@ func TestTLSSecurityProfile(t *testing.T) {
 	if ic.Status.TLSProfile == nil {
 		t.Fatalf("ingresscontroller status has no security profile")
 	}
-	intermediateProfileSpec := configv1.TLSProfiles[configv1.TLSProfileIntermediateType]
+	apiServerConfig := &configv1.APIServer{}
+	if err := kclient.Get(t.Context(), types.NamespacedName{Name: "cluster"}, apiServerConfig); err != nil {
+		t.Fatalf("failed to get apiserver 'cluster': %v", err)
+	}
+	expectedProfileType := configv1.TLSProfileIntermediateType
+	if p := apiServerConfig.Spec.TLSSecurityProfile; p != nil && len(p.Type) != 0 {
+		expectedProfileType = p.Type
+	}
+	expectedProfileSpec, ok := configv1.TLSProfiles[expectedProfileType]
+	if !ok {
+		t.Fatalf("apiserver 'cluster' specifies TLS security profile type %q, which this test does not handle", expectedProfileType)
+	}
 
 	tlsGroupsEnabled, err := isFeatureGateEnabled(features.FeatureGateTLSGroupPreferences)
 	if err != nil {
@@ -2202,17 +2238,17 @@ func TestTLSSecurityProfile(t *testing.T) {
 	}
 
 	actualCiphers := append([]string{}, ic.Status.TLSProfile.Ciphers...)
-	expectedCiphers := append([]string{}, intermediateProfileSpec.Ciphers...)
+	expectedCiphers := append([]string{}, expectedProfileSpec.Ciphers...)
 	sort.Strings(actualCiphers)
 	sort.Strings(expectedCiphers)
 
-	if !cmp.Equal(actualCiphers, expectedCiphers) || !cmp.Equal(intermediateProfileSpec.MinTLSVersion, ic.Status.TLSProfile.MinTLSVersion) {
-		t.Fatalf("ingresscontroller status has unexpected security profile spec.\n%s", cmp.Diff(*intermediateProfileSpec, *ic.Status.TLSProfile))
+	if !cmp.Equal(actualCiphers, expectedCiphers) || !cmp.Equal(expectedProfileSpec.MinTLSVersion, ic.Status.TLSProfile.MinTLSVersion) {
+		t.Fatalf("ingresscontroller status has unexpected security profile spec.\n%s", cmp.Diff(*expectedProfileSpec, *ic.Status.TLSProfile))
 	}
 	if tlsGroupsEnabled {
-		assert.Equal(t, intermediateProfileSpec.Groups, ic.Status.TLSProfile.Groups,
+		assert.Equal(t, expectedProfileSpec.Groups, ic.Status.TLSProfile.Groups,
 			"ingresscontroller status has unexpected TLS groups: expected %v, got %v",
-			intermediateProfileSpec.Groups, ic.Status.TLSProfile.Groups)
+			expectedProfileSpec.Groups, ic.Status.TLSProfile.Groups)
 	}
 
 	customProfileSpec := configv1.TLSProfileSpec{
@@ -5059,6 +5095,13 @@ func TestReconcileInternalService(t *testing.T) {
 	if err := waitForIngressControllerCondition(t, kclient, 5*time.Minute, icName, availableConditionsForPrivateIngressController...); err != nil {
 		t.Fatalf("failed to observe expected conditions: %v", err)
 	}
+
+	// Capture the deployment's state now so we can assert the Ingress Controller
+	// deployment wasn't updated during the lifetime of the test. 5s is a heuristic
+	// margin for the ingress controller to react after the last Service update.
+	captured, err := captureObject(context.Background(), &appsv1.Deployment{}, controller.RouterDeploymentName(ic))
+	require.NoError(t, err)
+	defer captured.verifyGeneration(context.Background(), t, 5*time.Second)
 
 	serviceName := controller.InternalIngressControllerServiceName(ic)
 	service := &corev1.Service{}

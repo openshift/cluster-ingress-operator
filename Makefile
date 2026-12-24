@@ -38,12 +38,16 @@ cluster-build:
 generate: manifests
 
 .PHONY: update
-update: crd
+update: crd sail-rbac
 
-# Generate CRDs from vendored and internal API specs.
+.PHONY: sail-rbac
+sail-rbac:
+	hack/update-sail-rbac.sh
+
+# Generate profile-specific manifests.  The ingresses, ingresscontrollers and
+# DNSRecord CRDs are delivered in the release payload by openshift/api.
 .PHONY: crd
 crd:
-	hack/update-generated-crd.sh
 	hack/update-profile-manifests.sh
 
 .PHONY: manifests
@@ -93,6 +97,8 @@ verify: generate
 	hack/verify-profile-manifests.sh
 	hack/verify-deps.sh
 	hack/verify-e2e-test-all-presence.sh
+	hack/verify-sail-rbac.sh
+	$(MAKE) -C tests-extension verify
 
 .PHONY: uninstall
 uninstall:

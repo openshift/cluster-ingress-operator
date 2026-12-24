@@ -48,6 +48,7 @@ spec:
         - name: ingress-operator
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           terminationMessagePolicy: FallbackToLogsOnError
@@ -61,9 +62,7 @@ spec:
           - --image
           - "$(IMAGE)"
           - --haproxy-image
-          - "2.8=$(HAPROXY_28_IMAGE)"
-          - --haproxy-image
-          - "3.2=$(HAPROXY_32_IMAGE)"
+          - "3.2=$(HAPROXY_32_IMAGE),3.4=$(HAPROXY_34_IMAGE)"
           - --default-haproxy-version
           - "$(DEFAULT_HAPROXY_VERSION)"
           - --deprecated-haproxy-version
@@ -93,14 +92,14 @@ spec:
                   fieldPath: metadata.namespace
             - name: IMAGE
               value: openshift/origin-haproxy-router:v4.0
-            - name: HAPROXY_28_IMAGE
-              value: openshift/origin-haproxy:v2.8
             - name: HAPROXY_32_IMAGE
               value: openshift/origin-haproxy:v3.2
+            - name: HAPROXY_34_IMAGE
+              value: openshift/origin-haproxy:v3.4
             - name: DEFAULT_HAPROXY_VERSION
               value: "3.2"
             - name: DEPRECATED_HAPROXY_VERSION
-              value: "2.8"
+              value: ""
             - name: CANARY_IMAGE
               value: openshift/origin-cluster-ingress-operator:latest
             - name: GATEWAY_API_OPERATOR_CATALOG
@@ -108,16 +107,16 @@ spec:
             - name: GATEWAY_API_OPERATOR_CHANNEL
               value: stable
             - name: GATEWAY_API_OPERATOR_VERSION
-              value: servicemeshoperator3.v3.4.2
+              value: servicemeshoperator3.v3.5.1
             - name: ISTIO_VERSION
-              value: v1.30-latest
+              value: v1.31-latest
           ports:
           - containerPort: 9393
             name: metrics
           resources:
             requests:
               cpu: 10m
-              memory: 56Mi
+              memory: 340Mi
           volumeMounts:
           - name: trusted-ca
             mountPath: /etc/pki/ca-trust/extracted/pem
@@ -128,6 +127,8 @@ spec:
           - name: metrics-tls
             mountPath: /etc/tls/metrics
             readOnly: true
+          - name: tmp
+            mountPath: /tmp
       volumes:
       - name: metrics-tls
         secret:
@@ -146,3 +147,6 @@ spec:
           - serviceAccountToken:
               path: token
               audience: openshift
+      # Provides a writable /tmp directory since readOnlyRootFilesystem is enabled.
+      - name: tmp
+        emptyDir: {}

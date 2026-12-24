@@ -1,0 +1,78 @@
+diff --git a/conformance/tests/tcproute-multiple-routes-attachment.go b/conformance/tests/tcproute-multiple-routes-attachment.go
+index 0b58e57..dfe2016 100644
+--- a/conformance/tests/tcproute-multiple-routes-attachment.go
++++ b/conformance/tests/tcproute-multiple-routes-attachment.go
+@@ -142,7 +142,8 @@ var TCPRouteMultipleRoutesAttachment = confsuite.ConformanceTest{
+ 			const newerBackendPrefix = "tcp-attach-backend-2-"
+ 
+ 			for i := range sampleCount {
+-				pod, err := tcp.EchoSendOnce(t.Context(), gwAddr, perReqTimeout)
++				resolvedAddr := tcp.ExpectResolvedAddress(t, suite.TimeoutConfig, gwAddr)
++				pod, err := tcp.EchoSendOnce(t.Context(), resolvedAddr, perReqTimeout)
+ 				require.NoErrorf(t, err, "TCP echo request %d/%d failed", i+1, sampleCount)
+ 				require.Falsef(t, strings.HasPrefix(pod, newerBackendPrefix),
+ 					"request %d/%d reached newer route backend %q; only the oldest route should be attached", i+1, sampleCount, pod)
+diff --git a/conformance/tests/tcproute-weighted-routing.go b/conformance/tests/tcproute-weighted-routing.go
+index e037a28..9cc53cd 100644
+--- a/conformance/tests/tcproute-weighted-routing.go
++++ b/conformance/tests/tcproute-weighted-routing.go
+@@ -60,11 +60,12 @@ var TCPRouteWeightedRouting = confsuite.ConformanceTest{
+ 				"tcp-backend-v3": 0.0,
+ 			}
+ 
+-			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig.DefaultPollInterval, suite.TimeoutConfig.MaxTimeToConsistency, gwAddr)
+-			tcp.ExpectEchoResponse(t, suite.TimeoutConfig, gwAddr)
++			resolvedAddress := tcp.ExpectResolvedAddress(t, suite.TimeoutConfig, gwAddr)
++			tcp.ExpectAddressBeAvailable(t, suite.TimeoutConfig.DefaultPollInterval, suite.TimeoutConfig.MaxTimeToConsistency, resolvedAddress)
++			tcp.ExpectEchoResponse(t, suite.TimeoutConfig, resolvedAddress)
+ 
+ 			sender := weight.NewFunctionBasedSender(func() (string, error) {
+-				return tcp.EchoSendOnce(t.Context(), gwAddr, suite.TimeoutConfig.RequestTimeout)
++				return tcp.EchoSendOnce(t.Context(), resolvedAddress, suite.TimeoutConfig.RequestTimeout)
+ 			})
+ 
+ 			for i := range weight.MaxTestRetries {
+diff --git a/conformance/utils/tcp/tcp.go b/conformance/utils/tcp/tcp.go
+index 6bc8c85..b7c43de 100644
+--- a/conformance/utils/tcp/tcp.go
++++ b/conformance/utils/tcp/tcp.go
+@@ -252,3 +252,39 @@ func ExpectAddressBeAvailable(t *testing.T, interval, timeout time.Duration, add
+ 		})
+ 	require.NoError(t, err, "failed waiting for TCP connection to %s after %v", address, timeout)
+ }
++
++// ExpectResolvedAddress waits for the host in address to resolve and returns
++// the address with the resolved IP substituted for its hostname. Tests that
++// open many connections can use it to avoid attributing DNS propagation to
++// the Gateway data plane.
++func ExpectResolvedAddress(t *testing.T, timeoutConfig config.TimeoutConfig, address string) string {
++	t.Helper()
++
++	host, port, err := net.SplitHostPort(address)
++	require.NoError(t, err, "invalid TCP address %q", address)
++
++	if net.ParseIP(host) != nil {
++		return address
++	}
++
++	var resolvedAddress string
++	err = wait.PollUntilContextTimeout(t.Context(), timeoutConfig.RequestTimeout, timeoutConfig.MaxTimeToConsistency, true,
++		func(ctx context.Context) (bool, error) {
++			ips, err := net.DefaultResolver.LookupHost(ctx, host)
++			if err != nil {
++				tlog.Logf(t, "failed to resolve %s; retrying: %v", host, err)
++				return false, nil
++			}
++			if len(ips) == 0 {
++				tlog.Logf(t, "DNS lookup for %s returned no IP addresses; retrying", host)
++				return false, nil
++			}
++
++			resolvedAddress = net.JoinHostPort(ips[0], port)
++			return true, nil
++		})
++	require.NoError(t, err, "failed waiting for %s to resolve to a reachable address after %v", host, timeoutConfig.MaxTimeToConsistency)
++
++	return resolvedAddress
++
++}

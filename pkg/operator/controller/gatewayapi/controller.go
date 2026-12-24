@@ -8,12 +8,11 @@ import (
 
 	logf "github.com/openshift/cluster-ingress-operator/pkg/log"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
-	listenersetstatuscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/listenerset-status"
 
 	"k8s.io/client-go/tools/record"
 
 	configv1 "github.com/openshift/api/config/v1"
-	operatorv1alpha1 "github.com/openshift/api/operator/v1alpha1"
+	operatorv1 "github.com/openshift/api/operator/v1"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -50,6 +49,7 @@ func New(mgr manager.Manager, config Config) (controller.Controller, error) {
 		cache:        operatorCache,
 		config:       config,
 		fieldIndexer: mgr.GetFieldIndexer(),
+		runnables:    mgr,
 	}
 	c, err := controller.New(controllerName, mgr, controller.Options{
 		Reconciler:              reconciler,
@@ -172,7 +172,7 @@ func registerIngressWatch(c controller.Controller, operatorCache cache.Cache, co
 	isClusterIngress := predicate.NewPredicateFuncs(func(o client.Object) bool {
 		return o.GetName() == "cluster"
 	})
-	if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorv1alpha1.Ingress{}, handler.EnqueueRequestsFromMapFunc(toFeatureGate), isClusterIngress)); err != nil {
+	if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorv1.Ingress{}, handler.EnqueueRequestsFromMapFunc(toFeatureGate), isClusterIngress)); err != nil {
 		return fmt.Errorf("failed to watch Ingress resources: %w", err)
 	}
 	return nil
@@ -211,16 +211,33 @@ type Config struct {
 	DependentControllers []controller.Controller
 }
 
+// runnableAdder is the subset of manager.Manager used to start dependent
+// controllers.  It exists so that unit tests can substitute a fake.
+type runnableAdder interface {
+	Add(manager.Runnable) error
+}
+
 // reconciler reconciles gatewayclasses.
 type reconciler struct {
 	config Config
 
-	client             client.Client
-	cache              cache.Cache
-	recorder           record.EventRecorder
-	fieldIndexer       client.FieldIndexer
-	mu                 sync.Mutex
+	client              client.Client
+	cache               cache.Cache
+	recorder            record.EventRecorder
+	fieldIndexer        client.FieldIndexer
+	mu                  sync.Mutex
+	gatewayClassIndexed bool
+	// controllersStarted is set once all dependent controllers have been
+	// added to the manager (which then starts them).
 	controllersStarted bool
+
+	// runnables is used to hand dependent controllers to the manager; see
+	// ensureDependentControllers.
+	runnables runnableAdder
+	// dependentControllersAdded counts how many of
+	// config.DependentControllers have been added to runnables, so that a
+	// partial failure is retried without adding any controller twice.
+	dependentControllersAdded int
 
 	// dependentsBlockedLogged tracks whether we have already logged that
 	// dependent controllers are blocked, so that steady-state reconciles
@@ -241,9 +258,9 @@ func (r *reconciler) managementModeEnabled() bool {
 // transition and status/mode-accessor updates.
 type ingressModeSnapshot struct {
 	// desiredMode is the resolved desired management mode.
-	desiredMode operatorv1alpha1.GatewayAPIManagementMode
+	desiredMode operatorv1.GatewayAPIManagementMode
 	// ingress is the Ingress CR object (nil when NotFound).
-	ingress *operatorv1alpha1.Ingress
+	ingress *operatorv1.Ingress
 	// found indicates whether the Ingress CR was found on the API
 	// server. When false, mode defaults to Managed and status writes
 	// are skipped.
@@ -257,7 +274,7 @@ type ingressModeSnapshot struct {
 // NotFound  -> returns snapshot with desiredMode=Managed and found=false.
 // Success   -> returns snapshot with the spec's mode and the live object.
 func (r *reconciler) resolveIngressModeSnapshot(ctx context.Context) (ingressModeSnapshot, error) {
-	ingress := &operatorv1alpha1.Ingress{}
+	ingress := &operatorv1.Ingress{}
 	if err := r.client.Get(ctx, types.NamespacedName{Name: "cluster"}, ingress); err != nil {
 		if errors.IsForbidden(err) {
 			log.Info("Ingress CR access forbidden, treating ownership as unknown - will requeue", "error", err)
@@ -266,7 +283,7 @@ func (r *reconciler) resolveIngressModeSnapshot(ctx context.Context) (ingressMod
 		if errors.IsNotFound(err) {
 			log.Info("Ingress CR not found, defaulting to Managed mode")
 			return ingressModeSnapshot{
-				desiredMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+				desiredMode: operatorv1.GatewayAPIManagementModeManaged,
 				ingress:     nil,
 				found:       false,
 			}, nil
@@ -276,7 +293,7 @@ func (r *reconciler) resolveIngressModeSnapshot(ctx context.Context) (ingressMod
 
 	desiredMode := ingress.Spec.GatewayAPI.ManagementMode
 	if desiredMode == "" {
-		desiredMode = operatorv1alpha1.GatewayAPIManagementModeManaged
+		desiredMode = operatorv1.GatewayAPIManagementModeManaged
 	}
 	return ingressModeSnapshot{
 		desiredMode: desiredMode,
@@ -293,7 +310,7 @@ func (r *reconciler) setTransitionState(state operatorcontroller.TransitionState
 // setTransitionError records an error only while processing an explicit mode
 // transition. Ordinary reconciliation errors must be retried, but do not mean
 // the operator is progressing between steady states.
-func (r *reconciler) setTransitionError(modeChanged bool, target operatorv1alpha1.GatewayAPIManagementMode, err error) {
+func (r *reconciler) setTransitionError(modeChanged bool, target operatorv1.GatewayAPIManagementMode, err error) {
 	if !modeChanged {
 		return
 	}
@@ -341,7 +358,7 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 				Target:     snapshot.desiredMode,
 			})
 
-			if snapshot.desiredMode == operatorv1alpha1.GatewayAPIManagementModeUnmanaged {
+			if snapshot.desiredMode == operatorv1.GatewayAPIManagementModeUnmanaged {
 				// Close the race window as early as possible: block
 				// dependents before Sail uninstall/VAP delete even
 				// start, rather than waiting for the full Update()
@@ -377,15 +394,7 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		// Only create/update CRDs and their aggregated RBAC when the
 		// resolved mode is Managed (not Unmanaged, not TakeoverBlocked).
 		if r.config.ModeAccessor.ShouldManageCRDs() {
-			if err := r.ensureAdmissionPolicy(ctx); err != nil {
-				r.setTransitionError(modeChanged, snapshot.desiredMode, err)
-				return reconcile.Result{}, err
-			}
-			if err := r.ensureGatewayAPICRDs(ctx); err != nil {
-				r.setTransitionError(modeChanged, snapshot.desiredMode, err)
-				return reconcile.Result{}, err
-			}
-			if err := r.ensureGatewayAPIRBAC(ctx); err != nil {
+			if err := r.ensureManagedResources(ctx); err != nil {
 				r.setTransitionError(modeChanged, snapshot.desiredMode, err)
 				return reconcile.Result{}, err
 			}
@@ -403,16 +412,13 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		// record it as applied or clear InProgress: the status controller must
 		// continue reporting Progressing until the administrator remedies the
 		// conflicting CRDs.
-		if snapshot.desiredMode != operatorv1alpha1.GatewayAPIManagementModeManaged || r.config.ModeAccessor.ShouldManageCRDs() {
+		if snapshot.desiredMode != operatorv1.GatewayAPIManagementModeManaged || r.config.ModeAccessor.ShouldManageCRDs() {
 			r.config.ModeAccessor.SetLastAppliedMode(snapshot.desiredMode)
 			r.setTransitionState(operatorcontroller.TransitionState{})
 		}
 	} else {
 		// Gate OFF: preserve legacy always-ensure behavior.
-		if err := r.ensureGatewayAPICRDs(ctx); err != nil {
-			return reconcile.Result{}, err
-		}
-		if err := r.ensureGatewayAPIRBAC(ctx); err != nil {
+		if err := r.ensureManagedResources(ctx); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -481,9 +487,21 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	return reconcile.Result{}, nil
 }
 
-// ensureDependentControllers indexes GatewayClass resources and starts
-// dependent controllers exactly once. Returns an error if the GatewayClass
-// field indexer cannot be created, allowing the caller to retry.
+func (r *reconciler) ensureManagedResources(ctx context.Context) error {
+	if err := r.ensureAdmissionPolicy(ctx); err != nil {
+		return err
+	}
+	if err := r.ensureGatewayAPICRDs(ctx); err != nil {
+		return err
+	}
+	return r.ensureGatewayAPIRBAC(ctx)
+}
+
+// ensureDependentControllers creates the required Gateway API field indexes.
+// gatewayClassIndexed records successful registrations, so later
+// reconciles retry only unset registrations after a partial failure.
+// After the index is registered, each dependent controller is added to the
+// manager exactly once, and the manager starts it.
 func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -491,47 +509,48 @@ func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 	if r.controllersStarted {
 		return nil
 	}
-
-	// Index gateway classes based on their spec.controllerName
-	if err := r.fieldIndexer.IndexField(
-		context.Background(),
-		&gatewayapiv1.GatewayClass{},
-		operatorcontroller.GatewayClassIndexFieldName,
-		client.IndexerFunc(func(o client.Object) []string {
-			gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
-			if !ok {
-				return []string{}
-			}
-			return []string{string(gatewayclass.Spec.ControllerName)}
-		})); err != nil {
-		return fmt.Errorf("failed to add field indexer: %w", err)
-	}
-	// Index ListenerSets by parent Gateway after CRDs are installed.
-	if err := r.fieldIndexer.IndexField(
-		context.Background(),
-		&gatewayapiv1.ListenerSet{},
-		listenersetstatuscontroller.ListenerSetParentGatewayIndex,
-		client.IndexerFunc(func(o client.Object) []string {
-			ls, ok := o.(*gatewayapiv1.ListenerSet)
-			if !ok {
-				return []string{}
-			}
-			parentNS := ls.GetNamespace()
-			if ls.Spec.ParentRef.Namespace != nil {
-				parentNS = string(*ls.Spec.ParentRef.Namespace)
-			}
-			return []string{parentNS + "/" + string(ls.Spec.ParentRef.Name)}
-		})); err != nil {
-		return fmt.Errorf("failed to add ListenerSet field indexer: %w", err)
+	if r.runnables == nil {
+		return fmt.Errorf("cannot start dependent controllers: no manager configured")
 	}
 
-	for i := range r.config.DependentControllers {
-		c := &r.config.DependentControllers[i]
-		go func() {
-			if err := (*c).Start(ctx); err != nil {
-				log.Error(err, "cannot start controller")
-			}
-		}()
+	if !r.gatewayClassIndexed {
+		// Index gateway classes based on their spec.controllerName.
+		if err := r.fieldIndexer.IndexField(
+			ctx,
+			&gatewayapiv1.GatewayClass{},
+			operatorcontroller.GatewayClassIndexFieldName,
+			client.IndexerFunc(func(o client.Object) []string {
+				gatewayclass, ok := o.(*gatewayapiv1.GatewayClass)
+				if !ok {
+					return []string{}
+				}
+				return []string{string(gatewayclass.Spec.ControllerName)}
+			})); err != nil {
+			return fmt.Errorf("failed to add field indexer: %w", err)
+		}
+		r.gatewayClassIndexed = true
+	}
+
+	// Hand the dependent controllers to the manager rather than starting
+	// them in fire-and-forget goroutines.  A controller's Start() is
+	// one-shot: if any of its sources fails to sync within
+	// CacheSyncTimeout (for example because the operator lacks RBAC to
+	// watch a resource), Start() returns an error, the controller's
+	// workers are never launched, and the controller cannot be started
+	// again.  Logging that error left the controller dead for the
+	// lifetime of the process while its work queue kept growing.  The
+	// manager instead treats the error as fatal, so the operator exits
+	// and is restarted with a fresh cache.  This recovers from transient
+	// failures, such as the operator being upgraded before the RBAC it
+	// needs has been applied; a persistent failure makes the operator
+	// crash-loop, which is surfaced by alerting rather than going
+	// unnoticed.  The manager also waits for these controllers on
+	// shutdown.
+	for i := r.dependentControllersAdded; i < len(r.config.DependentControllers); i++ {
+		if err := r.runnables.Add(r.config.DependentControllers[i]); err != nil {
+			return fmt.Errorf("failed to add dependent controller %d: %w", i, err)
+		}
+		r.dependentControllersAdded = i + 1
 	}
 
 	r.controllersStarted = true

@@ -4,15 +4,17 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	configv1 "github.com/openshift/api/config/v1"
-	operatorv1alpha1 "github.com/openshift/api/operator/v1alpha1"
+	operatorv1 "github.com/openshift/api/operator/v1"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -23,11 +25,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -95,7 +101,9 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
 			},
@@ -121,10 +129,13 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 			},
 			expectDelete:    []client.Object{},
 			expectStartCtrl: true,
+			expectRequeue:   false,
 		},
 		{
 			name:               "GatewayAPI enabled, GatewayAPIController enabled, marketplace and OLM capabilities disabled",
@@ -141,7 +152,9 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
 			},
@@ -169,7 +182,9 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
 			},
@@ -199,7 +214,9 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
 			},
@@ -231,7 +248,9 @@ func Test_Reconcile(t *testing.T) {
 				crd("referencegrants.gateway.networking.k8s.io"),
 				crd("backendtlspolicies.gateway.networking.k8s.io"),
 				crd("listenersets.gateway.networking.k8s.io"),
+				crd("tcproutes.gateway.networking.k8s.io"),
 				crd("tlsroutes.gateway.networking.k8s.io"),
+				crd("udproutes.gateway.networking.k8s.io"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-admin"),
 				clusterRole("system:openshift:gateway-api:aggregate-to-view"),
 			},
@@ -248,12 +267,15 @@ func Test_Reconcile(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
+	admissionregistrationv1.AddToScheme(scheme)
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithRuntimeObjects(tc.existingObjects...).
+				WithRuntimeObjects(append(tc.existingObjects,
+					&configv1.Infrastructure{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}},
+					desiredAdmissionPolicyForTopology(false), desiredAdmissionPolicyBinding.DeepCopy())...).
 				WithStatusSubresource(tc.existingStatusSubresource...).
 				WithIndex(&apiextensionsv1.CustomResourceDefinition{}, "gatewayAPICRD", client.IndexerFunc(func(o client.Object) []string {
 					// Assume that test.gateway group CRD is unmanaged.
@@ -285,6 +307,7 @@ func Test_Reconcile(t *testing.T) {
 					DependentControllers:            []controller.Controller{ctrl},
 				},
 				fieldIndexer: FakeIndexer{},
+				runnables:    newFakeManager(t),
 			}
 			req := reconcile.Request{
 				NamespacedName: types.NamespacedName{
@@ -294,7 +317,7 @@ func Test_Reconcile(t *testing.T) {
 			res, err := reconciler.Reconcile(context.Background(), req)
 			assert.NoError(t, err)
 			if tc.expectRequeue {
-				assert.Equal(t, reconcile.Result{RequeueAfter: 10 * time.Second}, res, "expected requeue after 10s")
+				assert.Equal(t, reconcile.Result{RequeueAfter: 10 * time.Second}, res)
 			} else {
 				assert.Equal(t, reconcile.Result{}, res)
 			}
@@ -335,9 +358,11 @@ func TestReconcileOnlyStartsControllerOnce(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
+	admissionregistrationv1.AddToScheme(scheme)
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithRuntimeObjects(append(establishedManagedCRDs(),
+			&configv1.Infrastructure{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}},
 			&configv1.ClusterOperator{
 				ObjectMeta: metav1.ObjectMeta{Name: "ingress"},
 			},
@@ -366,6 +391,7 @@ func TestReconcileOnlyStartsControllerOnce(t *testing.T) {
 			DependentControllers:            []controller.Controller{ctrl},
 		},
 		fieldIndexer: FakeIndexer{},
+		runnables:    newFakeManager(t),
 	}
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
 
@@ -398,10 +424,320 @@ func TestReconcileOnlyStartsControllerOnce(t *testing.T) {
 	assert.True(t, ctrl.Started, "fake controller should have been started")
 }
 
+func TestEnsureDependentControllersRetriesPartialIndexRegistration(t *testing.T) {
+	indexer := newRetryingFakeIndexer()
+	indexer.failures[operatorcontroller.GatewayClassIndexFieldName] = 1
+	startCh := make(chan struct{}, 1)
+	ctrl := &testutil.FakeController{T: t, StartNotificationChan: startCh}
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{ctrl},
+		},
+		fieldIndexer: indexer,
+		runnables:    newFakeManager(t),
+	}
+
+	err := reconciler.ensureDependentControllers(context.Background())
+	assert.ErrorContains(t, err, "failed to add field indexer")
+	assert.False(t, reconciler.gatewayClassIndexed)
+	assert.False(t, reconciler.controllersStarted)
+	assert.Equal(t, 1, indexer.calls[operatorcontroller.GatewayClassIndexFieldName])
+
+	assert.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.True(t, reconciler.gatewayClassIndexed)
+	assert.True(t, reconciler.controllersStarted)
+	assert.Equal(t, 2, indexer.calls[operatorcontroller.GatewayClassIndexFieldName])
+	select {
+	case <-startCh:
+	case <-time.After(time.Second):
+		t.Fatal("controller was not started after index registration succeeded")
+	}
+
+	assert.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.Equal(t, 2, indexer.calls[operatorcontroller.GatewayClassIndexFieldName])
+	select {
+	case <-startCh:
+		t.Fatal("controller was started more than once")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestEnsureDependentControllersPropagatesCancellation(t *testing.T) {
+	indexer := &waitingFakeIndexer{
+		waitOnCall: 1,
+		started:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	startCh := make(chan struct{}, 1)
+	ctrl := &testutil.FakeController{T: t, StartNotificationChan: startCh}
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{ctrl},
+		},
+		fieldIndexer: indexer,
+		runnables:    newFakeManager(t),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- reconciler.ensureDependentControllers(ctx)
+	}()
+
+	select {
+	case <-indexer.started:
+	case <-time.After(time.Second):
+		cancel()
+		close(indexer.release)
+		t.Fatal("index registration did not begin waiting")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		close(indexer.release)
+		err := <-errCh
+		t.Fatalf("index registration did not observe cancellation: %v", err)
+	}
+
+	assert.False(t, reconciler.gatewayClassIndexed)
+	assert.False(t, reconciler.controllersStarted)
+	select {
+	case <-startCh:
+		t.Fatal("controller was started after index registration was canceled")
+	default:
+	}
+}
+
 type FakeIndexer struct{}
 
 func (indexer FakeIndexer) IndexField(ctx context.Context, obj client.Object, field string, extractValue client.IndexerFunc) error {
 	return nil
+}
+
+type retryingFakeIndexer struct {
+	calls      map[string]int
+	failures   map[string]int
+	registered map[string]struct{}
+}
+
+// fakeManager implements runnableAdder.  Like a controller-runtime
+// manager that has already been started, it starts each added runnable
+// immediately.  Add() fails for the call numbers listed in addFailures.
+// Errors returned by a runnable's Start() are recorded and reported as test
+// failures when the test finishes; tests that expect a start failure use a
+// real manager instead (see TestDependentControllerStartFailureStopsManager).
+type fakeManager struct {
+	ctx         context.Context
+	mu          sync.Mutex
+	addCalls    int
+	addFailures map[int]error
+	added       []manager.Runnable
+	startErrs   []error
+}
+
+func newFakeManager(t *testing.T) *fakeManager {
+	m := &fakeManager{ctx: t.Context(), addFailures: map[int]error{}}
+	t.Cleanup(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, err := range m.startErrs {
+			t.Errorf("unexpected error starting runnable: %v", err)
+		}
+	})
+	return m
+}
+
+func (m *fakeManager) Add(r manager.Runnable) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.addCalls++
+	if err := m.addFailures[m.addCalls]; err != nil {
+		return err
+	}
+	m.added = append(m.added, r)
+	go func() {
+		if err := r.Start(m.ctx); err != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.startErrs = append(m.startErrs, err)
+		}
+	}()
+	return nil
+}
+
+func (m *fakeManager) addedRunnables() []manager.Runnable {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]manager.Runnable(nil), m.added...)
+}
+
+// failingController is a controller whose Start() fails the way a
+// controller-runtime controller does when one of its sources cannot sync
+// within CacheSyncTimeout, for example because the operator lacks RBAC to
+// list the watched resource.
+type failingController struct {
+	testutil.FakeController
+	err error
+}
+
+func (c *failingController) Start(context.Context) error { return c.err }
+
+// TestEnsureDependentControllersAddsControllersToManager verifies that
+// dependent controllers are handed to the manager instead of being started
+// directly, so that the manager owns their lifecycle.
+func TestEnsureDependentControllersAddsControllersToManager(t *testing.T) {
+	first := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	second := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	mgr := newFakeManager(t)
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{first, second},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.True(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables())
+}
+
+// TestDependentControllerStartFailureStopsManager uses a real
+// controller-runtime manager to verify the behavior the fix relies on: a
+// dependent controller that fails to start makes the manager return that
+// error (and hence the operator exit and be restarted) instead of the
+// failure only being logged while the operator keeps running without the
+// controller.
+func TestDependentControllerStartFailureStopsManager(t *testing.T) {
+	mgr, err := manager.New(&rest.Config{Host: "https://127.0.0.1:1"}, manager.Options{
+		Metrics:                 metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress:  "0",
+		GracefulShutdownTimeout: ptr.To(5 * time.Second),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mgrErr := make(chan error, 1)
+	go func() { mgrErr <- mgr.Start(ctx) }()
+
+	// The gatewayapi controller adds dependent controllers from its
+	// reconcile, i.e. after the manager has been started.  Wait for the
+	// manager's runnable group to start so this test exercises late
+	// registration.
+	select {
+	case <-mgr.Elected():
+	case err := <-mgrErr:
+		t.Fatalf("manager exited before dependent controller registration: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the manager to start")
+	}
+
+	syncErr := fmt.Errorf("failed to wait for gateway_networkpolicy_controller caches to sync kind source: *v1.Gateway: timed out waiting for cache to be synced")
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{&failingController{err: syncErr}},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+	require.NoError(t, reconciler.ensureDependentControllers(ctx))
+
+	select {
+	case err := <-mgrErr:
+		assert.ErrorIs(t, err, syncErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("manager kept running after a dependent controller failed to start")
+	}
+}
+
+// TestEnsureDependentControllersRetriesPartialAdd verifies that if the
+// manager rejects a dependent controller, a later reconcile adds only the
+// controllers that have not been added yet.  Adding a controller twice
+// would make the manager start it twice, which controller-runtime rejects.
+func TestEnsureDependentControllersRetriesPartialAdd(t *testing.T) {
+	first := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	second := &testutil.FakeController{T: t, StartNotificationChan: make(chan struct{}, 1)}
+	mgr := newFakeManager(t)
+	mgr.addFailures[2] = fmt.Errorf("transient failure")
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{first, second},
+		},
+		fieldIndexer: FakeIndexer{},
+		runnables:    mgr,
+	}
+
+	err := reconciler.ensureDependentControllers(context.Background())
+	assert.ErrorContains(t, err, "failed to add dependent controller 1")
+	assert.False(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first}, mgr.addedRunnables())
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.True(t, reconciler.controllersStarted)
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables())
+
+	require.NoError(t, reconciler.ensureDependentControllers(context.Background()))
+	assert.Equal(t, []manager.Runnable{first, second}, mgr.addedRunnables(), "no controller may be added twice")
+}
+
+// TestEnsureDependentControllersRequiresManager verifies that a reconciler
+// without a manager fails before registering any field indexes.
+func TestEnsureDependentControllersRequiresManager(t *testing.T) {
+	indexer := newRetryingFakeIndexer()
+	reconciler := &reconciler{
+		config: Config{
+			DependentControllers: []controller.Controller{&testutil.FakeController{T: t}},
+		},
+		fieldIndexer: indexer,
+	}
+	assert.ErrorContains(t, reconciler.ensureDependentControllers(context.Background()), "no manager configured")
+	assert.False(t, reconciler.controllersStarted)
+	assert.Empty(t, indexer.calls, "no field index may be registered without a manager")
+}
+
+func newRetryingFakeIndexer() *retryingFakeIndexer {
+	return &retryingFakeIndexer{
+		calls:      map[string]int{},
+		failures:   map[string]int{},
+		registered: map[string]struct{}{},
+	}
+}
+
+func (indexer *retryingFakeIndexer) IndexField(_ context.Context, _ client.Object, field string, _ client.IndexerFunc) error {
+	indexer.calls[field]++
+	if indexer.failures[field] > 0 {
+		indexer.failures[field]--
+		return fmt.Errorf("transient failure registering %q", field)
+	}
+	if _, registered := indexer.registered[field]; registered {
+		return fmt.Errorf("indexer conflict: %q", field)
+	}
+	indexer.registered[field] = struct{}{}
+	return nil
+}
+
+type waitingFakeIndexer struct {
+	calls      int
+	waitOnCall int
+	started    chan struct{}
+	release    chan struct{}
+}
+
+func (indexer *waitingFakeIndexer) IndexField(ctx context.Context, _ client.Object, _ string, _ client.IndexerFunc) error {
+	indexer.calls++
+	if indexer.calls != indexer.waitOnCall {
+		return nil
+	}
+	close(indexer.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-indexer.release:
+		return fmt.Errorf("index registration released before context cancellation")
+	}
 }
 
 func establishedManagedCRDs() []runtime.Object {
@@ -428,7 +764,7 @@ func TestReconcile_ForbiddenIngress_BlocksOwnership(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
 	var objs []runtime.Object
@@ -520,7 +856,7 @@ func TestReconcile_UnmanagedCRDsMetricGatedByFeatureGate(t *testing.T) {
 		configv1.Install(scheme)
 		apiextensionsv1.AddToScheme(scheme)
 		rbacv1.AddToScheme(scheme)
-		operatorv1alpha1.Install(scheme)
+		require.NoError(t, operatorv1.Install(scheme))
 		admissionregistrationv1.AddToScheme(scheme)
 
 		objs := establishedManagedCRDs()
@@ -535,7 +871,7 @@ func TestReconcile_UnmanagedCRDsMetricGatedByFeatureGate(t *testing.T) {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithRuntimeObjects(objs...).
+			WithRuntimeObjects(append(objs, &configv1.Infrastructure{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}})...).
 			WithStatusSubresource(&configv1.ClusterOperator{}).
 			WithIndex(&apiextensionsv1.CustomResourceDefinition{}, gatewayAPICRDIndexFieldName, client.IndexerFunc(func(o client.Object) []string {
 				if strings.Contains(o.GetName(), unmanagedCRDName) {
@@ -634,7 +970,7 @@ func (f *fakeWatchController) Watch(_ source.TypedSource[reconcile.Request]) err
 }
 
 // TestRegisterIngressWatch verifies that the gatewayapi controller only
-// watches the v1alpha1 Ingress CR when the management mode gate is
+// watches the v1 Ingress CR when the management mode gate is
 // enabled. This CRD only exists on TechPreview/DevPreview clusters and
 // is absent entirely on HyperShift Default clusters; watching it
 // unconditionally previously caused controller-runtime to fail resolving
@@ -675,14 +1011,14 @@ func TestReconcile_Unmanaged_SkipsCRDAndRBAC(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeUnmanaged,
 			},
 		},
 	}
@@ -743,15 +1079,20 @@ func TestReconcile_TakeoverBlocked_SkipsCRDAndRBAC(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
+		Status: operatorv1.IngressStatus{Conditions: []metav1.Condition{{
+			Type:   conditionTypeGatewayAPICRDsManaged,
+			Status: metav1.ConditionFalse,
+			Reason: reasonUnmanaged,
+		}}},
 	}
 
 	// Pre-populate CRDs with wrong bundle-version annotation to
@@ -812,13 +1153,13 @@ func TestReconcile_TakeoverBlocked_SkipsCRDAndRBAC(t *testing.T) {
 	assert.False(t, modeAccessor.ShouldManageCRDs(), "TakeoverBlocked must not manage CRDs")
 	transition := modeAccessor.GetTransitionState()
 	assert.True(t, transition.InProgress, "TakeoverBlocked must remain an incomplete transition")
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeManaged, transition.Target)
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeManaged, transition.Target)
 	assert.Nil(t, modeAccessor.GetLastAppliedMode(), "TakeoverBlocked must not be recorded as an applied mode")
 	assert.Empty(t, cl.Added, "no CRDs should be created when TakeoverBlocked")
 	assert.Empty(t, cl.Updated, "existing CRDs must not be overwritten when TakeoverBlocked")
 
 	// Verify status was written with TakeoverBlocked reason.
-	var updated operatorv1alpha1.Ingress
+	var updated operatorv1.Ingress
 	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "cluster"}, &updated)
 	assert.NoError(t, err)
 	managedCond := findCondition(updated.Status.Conditions, conditionTypeGatewayAPICRDsManaged)
@@ -844,7 +1185,7 @@ func TestReconcile_TakeoverBlocked_SkipsCRDAndRBAC(t *testing.T) {
 	assert.NoError(t, err)
 	transition = restartedAccessor.GetTransitionState()
 	assert.True(t, transition.InProgress, "TakeoverBlocked must remain in progress after restart")
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeManaged, transition.Target)
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeManaged, transition.Target)
 	assert.Nil(t, restartedAccessor.GetLastAppliedMode())
 }
 
@@ -857,15 +1198,20 @@ func TestReconcile_PartialPresenceNonCompliant_TakeoverBlocked(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
+		Status: operatorv1.IngressStatus{Conditions: []metav1.Condition{{
+			Type:   conditionTypeGatewayAPICRDsManaged,
+			Status: metav1.ConditionFalse,
+			Reason: reasonUnmanaged,
+		}}},
 	}
 
 	// Include only the first managed CRD with a wrong bundle-version;
@@ -927,7 +1273,7 @@ func TestReconcile_PartialPresenceNonCompliant_TakeoverBlocked(t *testing.T) {
 		"no CRDs should be updated when an existing CRD is non-compliant")
 
 	// Verify Ingress status reflects TakeoverBlocked.
-	var updated operatorv1alpha1.Ingress
+	var updated operatorv1.Ingress
 	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "cluster"}, &updated)
 	assert.NoError(t, err)
 
@@ -943,61 +1289,79 @@ func TestReconcile_PartialPresenceNonCompliant_TakeoverBlocked(t *testing.T) {
 }
 
 // TestReconcile_GateOff_AlwaysEnsures verifies that when the
-// management mode gate is OFF, CRDs and RBAC are always ensured
+// management mode gate is OFF, admission policy, CRDs and RBAC are always ensured
 // (legacy behavior preserved).
 func TestReconcile_GateOff_AlwaysEnsures(t *testing.T) {
-	scheme := runtime.NewScheme()
-	configv1.Install(scheme)
-	apiextensionsv1.AddToScheme(scheme)
-	rbacv1.AddToScheme(scheme)
-
-	var objs []runtime.Object
-	objs = append(objs, &configv1.ClusterOperator{ObjectMeta: metav1.ObjectMeta{Name: "ingress"}})
-
-	fakeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithRuntimeObjects(objs...).
-		WithIndex(&apiextensionsv1.CustomResourceDefinition{}, gatewayAPICRDIndexFieldName, client.IndexerFunc(func(o client.Object) []string {
-			return []string{}
-		})).
-		Build()
-	cl := &testutil.FakeClientRecorder{
-		Client:  fakeClient,
-		T:       t,
-		Added:   []client.Object{},
-		Updated: []client.Object{},
-		Deleted: []client.Object{},
-	}
-
-	informer := informertest.FakeInformers{Scheme: scheme}
-	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
-	r := &reconciler{
-		client: cl,
-		cache:  fakeCache,
-		config: Config{
-			MarketplaceEnabled:              true,
-			OperatorLifecycleManagerEnabled: true,
-			ModeAccessor:                    nil,
-		},
-		fieldIndexer: FakeIndexer{},
-	}
-
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
-	_, err := r.Reconcile(context.Background(), req)
-	assert.NoError(t, err)
-
-	assert.NotEmpty(t, cl.Added, "CRDs and RBAC must be created when gate is off (legacy behavior)")
-	var crdCount, rbacCount int
-	for _, obj := range cl.Added {
-		switch obj.(type) {
-		case *apiextensionsv1.CustomResourceDefinition:
-			crdCount++
-		case *rbacv1.ClusterRole:
-			rbacCount++
+	for _, accessor := range []*operatorcontroller.GatewayAPIModeAccessor{nil, operatorcontroller.NewGatewayAPIModeAccessor(false)} {
+		name := "nil accessor"
+		if accessor != nil {
+			name = "disabled accessor"
 		}
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			configv1.Install(scheme)
+			apiextensionsv1.AddToScheme(scheme)
+			rbacv1.AddToScheme(scheme)
+			admissionregistrationv1.AddToScheme(scheme)
+
+			var objs []runtime.Object
+			objs = append(objs, &configv1.ClusterOperator{ObjectMeta: metav1.ObjectMeta{Name: "ingress"}})
+			objs = append(objs, &configv1.Infrastructure{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}})
+
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithRuntimeObjects(objs...).
+				WithIndex(&apiextensionsv1.CustomResourceDefinition{}, gatewayAPICRDIndexFieldName, client.IndexerFunc(func(o client.Object) []string {
+					return []string{}
+				})).
+				Build()
+			cl := &testutil.FakeClientRecorder{
+				Client:  fakeClient,
+				T:       t,
+				Added:   []client.Object{},
+				Updated: []client.Object{},
+				Deleted: []client.Object{},
+			}
+
+			informer := informertest.FakeInformers{Scheme: scheme}
+			fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
+			r := &reconciler{
+				client: cl,
+				cache:  fakeCache,
+				config: Config{
+					MarketplaceEnabled:              true,
+					OperatorLifecycleManagerEnabled: true,
+					ModeAccessor:                    accessor,
+				},
+				fieldIndexer: FakeIndexer{},
+			}
+
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "cluster"}}
+			_, err := r.Reconcile(context.Background(), req)
+			assert.NoError(t, err)
+
+			assert.NotEmpty(t, cl.Added, "CRDs and RBAC must be created when gate is off (legacy behavior)")
+			var crdCount, rbacCount, vapCount, bindingCount int
+			for _, obj := range cl.Added {
+				switch obj.(type) {
+				case *admissionregistrationv1.ValidatingAdmissionPolicy:
+					vapCount++
+				case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+					bindingCount++
+				case *apiextensionsv1.CustomResourceDefinition:
+					crdCount++
+				case *rbacv1.ClusterRole:
+					rbacCount++
+				}
+			}
+			assert.Equal(t, len(managedCRDs), crdCount, "all managed CRDs must be created")
+			assert.Equal(t, len(managedClusterRoles), rbacCount, "all managed ClusterRoles must be created")
+			assert.Equal(t, 1, vapCount, "admission policy must be created")
+			assert.Equal(t, 1, bindingCount, "admission policy binding must be created")
+			assert.IsType(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, cl.Added[0])
+			assert.IsType(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, cl.Added[1])
+		})
 	}
-	assert.Equal(t, len(managedCRDs), crdCount, "all managed CRDs must be created")
-	assert.Equal(t, len(managedClusterRoles), rbacCount, "all managed ClusterRoles must be created")
 }
 
 // TestReconcile_ManagedAndAbsent_InstallsCRDs verifies that when mode
@@ -1007,14 +1371,14 @@ func TestReconcile_ManagedAndAbsent_InstallsCRDs(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
 	}
@@ -1066,7 +1430,7 @@ func TestReconcile_ManagedAndAbsent_InstallsCRDs(t *testing.T) {
 	res, err := r.Reconcile(context.Background(), req)
 	assert.NoError(t, err)
 	assert.Equal(t, reconcile.Result{RequeueAfter: 10 * time.Second}, res,
-		"gate-ON Managed reconciliation must requeue until the newly created CRDs are established")
+		"newly created CRDs must establish before dependent controllers start")
 
 	assert.True(t, modeAccessor.ShouldManageCRDs(), "Managed + absent must allow CRD management")
 	var crdCount, rbacCount int
@@ -1100,7 +1464,7 @@ func TestModeAccessor_ShouldManageCRDs(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			m := operatorcontroller.NewGatewayAPIModeAccessor(true)
-			m.Update(operatorv1alpha1.GatewayAPIManagementModeManaged, tc.managed, tc.present, tc.compliant)
+			m.Update(operatorv1.GatewayAPIManagementModeManaged, tc.managed, tc.present, tc.compliant)
 			assert.Equal(t, tc.want, m.ShouldManageCRDs())
 		})
 	}
@@ -1113,7 +1477,7 @@ type forbidIngressClient struct {
 }
 
 func (c *forbidIngressClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*operatorv1alpha1.Ingress); ok {
+	if _, ok := obj.(*operatorv1.Ingress); ok {
 		return apierrors.NewForbidden(
 			schema.GroupResource{Group: "operator.openshift.io", Resource: "ingresses"},
 			key.Name,
@@ -1131,15 +1495,15 @@ func (c *forbidIngressClient) Get(ctx context.Context, key client.ObjectKey, obj
 type modeFlippingClient struct {
 	client.Client
 	calls     int
-	firstMode operatorv1alpha1.GatewayAPIManagementMode
-	laterMode operatorv1alpha1.GatewayAPIManagementMode
+	firstMode operatorv1.GatewayAPIManagementMode
+	laterMode operatorv1.GatewayAPIManagementMode
 }
 
 func (c *modeFlippingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
-	if ing, ok := obj.(*operatorv1alpha1.Ingress); ok {
+	if ing, ok := obj.(*operatorv1.Ingress); ok {
 		c.calls++
 		if c.calls == 1 {
 			ing.Spec.GatewayAPI.ManagementMode = c.firstMode
@@ -1165,14 +1529,14 @@ func TestReconcile_ModeSnapshot_PreventsStaleUnmanaged(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Generation: 1},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
 	}
@@ -1206,8 +1570,8 @@ func TestReconcile_ModeSnapshot_PreventsStaleUnmanaged(t *testing.T) {
 	// would write Unmanaged condition while VAP is still live).
 	flippingClient := &modeFlippingClient{
 		Client:    fakeClient,
-		firstMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
-		laterMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
+		firstMode: operatorv1.GatewayAPIManagementModeManaged,
+		laterMode: operatorv1.GatewayAPIManagementModeUnmanaged,
 	}
 
 	cl := &testutil.FakeClientRecorder{
@@ -1257,7 +1621,7 @@ func TestReconcile_ModeSnapshot_PreventsStaleUnmanaged(t *testing.T) {
 		"Managed snapshot must set ShouldManageCRDs=true")
 
 	// Verify Ingress status was NOT written with Unmanaged reason.
-	var updatedIngress operatorv1alpha1.Ingress
+	var updatedIngress operatorv1.Ingress
 	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "cluster"}, &updatedIngress)
 	assert.NoError(t, err)
 	managedCond := findCondition(updatedIngress.Status.Conditions, conditionTypeGatewayAPICRDsManaged)
@@ -1277,14 +1641,14 @@ func TestReconcile_ModeSnapshot_UnmanagedDeletesVAPBeforeStatus(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Generation: 2},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeUnmanaged,
 			},
 		},
 	}
@@ -1310,8 +1674,8 @@ func TestReconcile_ModeSnapshot_UnmanagedDeletesVAPBeforeStatus(t *testing.T) {
 	// see Managed - proving that only the snapshot matters.
 	flippingClient := &modeFlippingClient{
 		Client:    fakeClient,
-		firstMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
-		laterMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		firstMode: operatorv1.GatewayAPIManagementModeUnmanaged,
+		laterMode: operatorv1.GatewayAPIManagementModeManaged,
 	}
 
 	cl := &testutil.FakeClientRecorder{
@@ -1363,7 +1727,7 @@ func TestReconcile_ModeSnapshot_UnmanagedDeletesVAPBeforeStatus(t *testing.T) {
 	assert.False(t, modeAccessor.ShouldManageCRDs(),
 		"Unmanaged snapshot must set ShouldManageCRDs=false")
 
-	var updatedIngress operatorv1alpha1.Ingress
+	var updatedIngress operatorv1.Ingress
 	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "cluster"}, &updatedIngress)
 	assert.NoError(t, err)
 	managedCond := findCondition(updatedIngress.Status.Conditions, conditionTypeGatewayAPICRDsManaged)
@@ -1384,14 +1748,14 @@ func TestReconcile_SteadyState_NoSpuriousInProgress(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
 	}
@@ -1449,7 +1813,7 @@ func TestReconcile_SteadyState_NoSpuriousInProgress(t *testing.T) {
 	// transition state should be cleared (successful completion).
 	assert.NotNil(t, modeAccessor.GetLastAppliedMode(),
 		"lastAppliedMode must be set after first successful reconcile")
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
 	ts := modeAccessor.GetTransitionState()
 	assert.False(t, ts.InProgress,
 		"transition state must be cleared after successful reconcile")
@@ -1464,7 +1828,7 @@ func TestReconcile_SteadyState_NoSpuriousInProgress(t *testing.T) {
 	assert.False(t, ts.InProgress,
 		"steady-state reconcile must NOT set InProgress=true")
 	assert.NotNil(t, modeAccessor.GetLastAppliedMode())
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
 
 	// A transient error while reconciling the already-applied mode must be
 	// returned for retry without reporting a management-mode transition.
@@ -1485,14 +1849,14 @@ func TestReconcile_ModeChange_SetsInProgress(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeManaged,
 			},
 		},
 	}
@@ -1545,13 +1909,13 @@ func TestReconcile_ModeChange_SetsInProgress(t *testing.T) {
 	// First reconcile with Managed mode.
 	_, err := r.Reconcile(context.Background(), req)
 	assert.NoError(t, err)
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeManaged, *modeAccessor.GetLastAppliedMode())
 
 	// Now change the Ingress CR to Unmanaged.
-	var currentIngress operatorv1alpha1.Ingress
+	var currentIngress operatorv1.Ingress
 	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "cluster"}, &currentIngress)
 	assert.NoError(t, err)
-	currentIngress.Spec.GatewayAPI.ManagementMode = operatorv1alpha1.GatewayAPIManagementModeUnmanaged
+	currentIngress.Spec.GatewayAPI.ManagementMode = operatorv1.GatewayAPIManagementModeUnmanaged
 	err = fakeClient.Update(context.Background(), &currentIngress)
 	assert.NoError(t, err)
 
@@ -1563,7 +1927,7 @@ func TestReconcile_ModeChange_SetsInProgress(t *testing.T) {
 	// After successful reconcile, lastAppliedMode should be updated
 	// and transition state cleared.
 	assert.NotNil(t, modeAccessor.GetLastAppliedMode())
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
 	ts := modeAccessor.GetTransitionState()
 	assert.False(t, ts.InProgress,
 		"transition state must be cleared after successful mode change")
@@ -1577,7 +1941,7 @@ func TestReconcile_SnapshotFailure_ClearsStaleState(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
 	var objs []runtime.Object
@@ -1607,7 +1971,7 @@ func TestReconcile_SnapshotFailure_ClearsStaleState(t *testing.T) {
 	// that set InProgress=true before an error path.
 	modeAccessor.SetTransitionState(operatorcontroller.TransitionState{
 		InProgress: true,
-		Target:     operatorv1alpha1.GatewayAPIManagementModeManaged,
+		Target:     operatorv1.GatewayAPIManagementModeManaged,
 	})
 
 	r := &reconciler{
@@ -1642,14 +2006,14 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeUnmanaged,
 			},
 		},
 	}
@@ -1712,7 +2076,7 @@ func TestReconcile_SteadyStateUnmanaged_SkipsTransitionOps(t *testing.T) {
 	assert.False(t, allowDependentsAtUninstallTime,
 		"BlockDependents must flip AllowDependents to false before UninstallSail is called, "+
 			"closing the race window against a concurrently in-flight gatewayclass reconcile")
-	assert.Equal(t, operatorv1alpha1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
+	assert.Equal(t, operatorv1.GatewayAPIManagementModeUnmanaged, *modeAccessor.GetLastAppliedMode())
 
 	// Reset the uninstaller tracking for the second reconcile.
 	uninstaller.called = false
@@ -1740,17 +2104,17 @@ func TestReconcile_RestartInSteadyStateUnmanaged_SkipsTransitionOps(t *testing.T
 	configv1.Install(scheme)
 	apiextensionsv1.AddToScheme(scheme)
 	rbacv1.AddToScheme(scheme)
-	operatorv1alpha1.Install(scheme)
+	require.NoError(t, operatorv1.Install(scheme))
 	admissionregistrationv1.AddToScheme(scheme)
 
-	ingressObj := &operatorv1alpha1.Ingress{
+	ingressObj := &operatorv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-		Spec: operatorv1alpha1.IngressSpec{
-			GatewayAPI: operatorv1alpha1.GatewayAPIIngressConfig{
-				ManagementMode: operatorv1alpha1.GatewayAPIManagementModeUnmanaged,
+		Spec: operatorv1.IngressSpec{
+			GatewayAPI: operatorv1.GatewayAPIIngressConfig{
+				ManagementMode: operatorv1.GatewayAPIManagementModeUnmanaged,
 			},
 		},
-		Status: operatorv1alpha1.IngressStatus{Conditions: []metav1.Condition{{
+		Status: operatorv1.IngressStatus{Conditions: []metav1.Condition{{
 			Type:   conditionTypeGatewayAPICRDsManaged,
 			Status: metav1.ConditionFalse,
 			Reason: reasonUnmanaged,

@@ -300,7 +300,6 @@ func (r *reconciler) ensureDNSRecordsForGateway(ctx context.Context, gateway *ga
 			}
 			continue
 		}
-
 		_, _, err := dnsrecord.EnsureDNSRecord(r.client, name, labels, ownerRef, domain, dnsPolicy, service, infraConfig.Status.PlatformStatus)
 		errs = append(errs, err)
 	}

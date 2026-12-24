@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -42,8 +43,14 @@ const (
 )
 
 const (
-	defaultHAProxyVersion   = operatorv1.HAProxyVersion32
-	alternateHAProxyVersion = operatorv1.HAProxyVersion28
+	// These tests don't depend on real supported versions, so use local
+	// constants instead of the operatorv1.HAProxyVersion* values.
+	haproxyVersion28 operatorv1.HAProxyVersion = "2.8"
+	haproxyVersion32 operatorv1.HAProxyVersion = "3.2"
+	haproxyVersion34 operatorv1.HAProxyVersion = "3.4"
+
+	defaultHAProxyVersion   = haproxyVersion32
+	alternateHAProxyVersion = haproxyVersion28
 )
 
 var toleration = corev1.Toleration{
@@ -88,36 +95,52 @@ func checkDeploymentHasContainer(t *testing.T, containers []corev1.Container, na
 	}
 }
 
-func getHAProxyContainer(t *testing.T, deployment *appsv1.Deployment) *corev1.Container {
+func getNamedInitContainer(t *testing.T, deployment *appsv1.Deployment, name string) *corev1.Container {
 	t.Helper()
 
 	for i := range deployment.Spec.Template.Spec.InitContainers {
 		container := &deployment.Spec.Template.Spec.InitContainers[i]
-		if container.Name == routerHAProxyContainerName {
+		if container.Name == name {
 			return container
 		}
 	}
 
-	require.FailNow(t, "haproxy container not found")
+	require.FailNow(t, fmt.Sprintf("%s container not found", name))
 	return nil
 }
 
-func checkHAProxyContainerSecurityContext(t *testing.T, deployment *appsv1.Deployment) {
+func checkContainerSecurityContexts(t *testing.T, deployment *appsv1.Deployment) {
 	t.Helper()
-	container := getHAProxyContainer(t, deployment)
-	require.NotNil(t, container.SecurityContext, "containers[haproxy].securityContext")
 
-	if allowPrivEsc := container.SecurityContext.AllowPrivilegeEscalation; allowPrivEsc == nil || !*allowPrivEsc {
+	// Check the router container has readOnlyRootFilesystem.
+	routerContainer := &deployment.Spec.Template.Spec.Containers[0]
+	require.Equal(t, routerContainerName, routerContainer.Name, "expected first container to be %q", routerContainerName)
+	require.NotNil(t, routerContainer.SecurityContext, "containers[%s].securityContext", routerContainerName)
+	if readOnlyFS := routerContainer.SecurityContext.ReadOnlyRootFilesystem; readOnlyFS == nil || !*readOnlyFS {
+		t.Errorf("%s container does not have securityContext.readOnlyRootFilesystem: true", routerContainerName)
+	}
+
+	// Check the init-router container has readOnlyRootFilesystem.
+	initContainer := getNamedInitContainer(t, deployment, routerInitContainerName)
+	require.NotNil(t, initContainer.SecurityContext, "initContainers[%s].securityContext", routerInitContainerName)
+	if readOnlyFS := initContainer.SecurityContext.ReadOnlyRootFilesystem; readOnlyFS == nil || !*readOnlyFS {
+		t.Errorf("%s container does not have securityContext.readOnlyRootFilesystem: true", routerInitContainerName)
+	}
+
+	// Check the haproxy container has allowPrivilegeEscalation and readOnlyRootFilesystem.
+	haproxyContainer := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
+	require.NotNil(t, haproxyContainer.SecurityContext, "initContainers[%s].securityContext", routerHAProxyContainerName)
+	if allowPrivEsc := haproxyContainer.SecurityContext.AllowPrivilegeEscalation; allowPrivEsc == nil || !*allowPrivEsc {
 		t.Errorf("%s container does not have securityContext.allowPrivilegeEscalation: true", routerHAProxyContainerName)
 	}
-	if readOnlyFS := container.SecurityContext.ReadOnlyRootFilesystem; readOnlyFS == nil || !*readOnlyFS {
+	if readOnlyFS := haproxyContainer.SecurityContext.ReadOnlyRootFilesystem; readOnlyFS == nil || !*readOnlyFS {
 		t.Errorf("%s container does not have securityContext.readOnlyRootFilesystem: true", routerHAProxyContainerName)
 	}
 }
 
 func checkHAProxyContainerSocketRef(t *testing.T, deployment *appsv1.Deployment) {
 	t.Helper()
-	container := getHAProxyContainer(t, deployment)
+	container := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
 
 	require.Equal(t, container.Args, []string{"-W", "-db", "-S", routerHAProxyAdminSocket + ",mode,600", "-f", "/var/lib/haproxy/conf/haproxy.config"}, "containers[haproxy].Args")
 
@@ -377,6 +400,68 @@ func TestTuningOptionForAWSNLB(t *testing.T) {
 	}
 }
 
+func TestConfigOverridesOptions(t *testing.T) {
+	testCases := []struct {
+		name           string
+		configOverride string
+		expectedEnv    []envData
+		expectedError  string
+	}{
+		{
+			name:           "all configurations missing",
+			configOverride: ``,
+			expectedEnv: []envData{
+				// add all new config validations here
+				{RouterEnableEndpointAddressValidation, false, ""},
+				{RouterQAT, false, ""},
+			},
+		},
+		{
+			name:           "hostnameTargetReferencePolicy allowing",
+			configOverride: `{"hostnameTargetReferencePolicy":"AllowAll"}`,
+			expectedEnv: []envData{
+				{RouterEnableEndpointAddressValidation, true, "false"},
+			},
+		},
+		{
+			name:           "hostnameTargetReferencePolicy denying",
+			configOverride: `{"hostnameTargetReferencePolicy":"DenyAll"}`,
+			expectedEnv: []envData{
+				{RouterEnableEndpointAddressValidation, false, ""},
+			},
+		},
+		{
+			name:           "hostnameTargetReferencePolicy misconfigured",
+			configOverride: `{"hostnameTargetReferencePolicy":"invalid"}`,
+			expectedError:  `ingresscontroller "default" has invalid spec.unsupportedConfigOverrides.hostnameTargetReferencePolicy: invalid`,
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.name, func(t *testing.T) {
+			ic, ingressConfig, infraConfig, apiConfig, networkConfig, _, clusterProxyConfig := getRouterDeploymentComponents(t)
+
+			ic.Spec.UnsupportedConfigOverrides = runtime.RawExtension{
+				Raw: []byte(test.configOverride),
+			}
+
+			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, ingressConfig, infraConfig, apiConfig, networkConfig, nil, false, false, nil, clusterProxyConfig)
+			if test.expectedError != "" {
+				require.EqualError(t, err, test.expectedError)
+			} else {
+				require.NoError(t, err)
+
+				err = checkDeploymentEnvironment(t, deployment, test.expectedEnv)
+				require.NoError(t, err)
+
+				checkDeploymentHasEnvSorted(t, deployment)
+			}
+
+		})
+	}
+
+}
+
 // TestClusterProxy tests that the cluster-wide proxy settings from proxies.config.openshift.io/cluster are included in the desired router deployment.
 func TestClusterProxy(t *testing.T) {
 	ic, ingressConfig, infraConfig, apiConfig, networkConfig, _, clusterProxyConfig := getRouterDeploymentComponents(t)
@@ -575,7 +660,7 @@ func Test_desiredRouterDeployment(t *testing.T) {
 		t.Fatalf("invalid router Deployment: %v", err)
 	}
 
-	checkHAProxyContainerSecurityContext(t, deployment)
+	checkContainerSecurityContexts(t, deployment)
 	checkHAProxyContainerSocketRef(t, deployment)
 	checkDeploymentHash(t, deployment)
 
@@ -818,7 +903,7 @@ func TestDesiredRouterDeploymentSpecTemplateSidecar(t *testing.T) {
 	}
 	hasDesiredRouterDeploymentSpecTemplate(t, ic, deployment, expectedVolumes)
 
-	haproxyContainer := getHAProxyContainer(t, deployment)
+	haproxyContainer := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
 
 	// restartPolicy == Always configures an init container as a sidecar
 	require.Equal(t, haproxyContainer.RestartPolicy, ptr.To(corev1.ContainerRestartPolicyAlways))
@@ -896,7 +981,7 @@ func hasDesiredRouterDeploymentSpecTemplate(t *testing.T, ic *operatorv1.Ingress
 
 	checkProbes(t, &deployment.Spec.Template.Spec.Containers[0], false)
 
-	haproxyContainer := getHAProxyContainer(t, deployment)
+	haproxyContainer := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
 	checkProbes(t, haproxyContainer, false)
 
 	checkDeploymentHasContainer(t, deployment.Spec.Template.Spec.Containers, operatorv1.ContainerLoggingSidecarContainerName, false)
@@ -906,60 +991,86 @@ func hasDesiredRouterDeploymentSpecTemplate(t *testing.T, ic *operatorv1.Ingress
 
 func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 	var haproxyImages = map[operatorv1.HAProxyVersion]string{
-		operatorv1.HAProxyVersion28: "quay.io/openshift/haproxy:2.8",
-		operatorv1.HAProxyVersion32: "quay.io/openshift/haproxy:3.2",
+		haproxyVersion28: "quay.io/openshift/haproxy:2.8",
+		haproxyVersion32: "quay.io/openshift/haproxy:3.2",
 	}
 
 	testCases := map[string]struct {
-		featureGateEnabled    bool
-		haproxyImages         map[operatorv1.HAProxyVersion]string
-		defaultVersionAnn     operatorv1.HAProxyVersion
-		defaultVersionCmdline operatorv1.HAProxyVersion
-		desiredHAProxyVersion operatorv1.HAProxyVersion
-		expectedHAProxyImage  string
-		expectedError         string
+		featureGateEnabled     bool
+		haproxyImages          map[operatorv1.HAProxyVersion]string
+		defaultVersionAnn      operatorv1.HAProxyVersion
+		defaultVersionCmdline  operatorv1.HAProxyVersion
+		desiredHAProxyVersion  operatorv1.HAProxyVersion
+		expectedHAProxyVersion operatorv1.HAProxyVersion
+		expectedHAProxyImage   string
+		expectedError          string
 	}{
 		"should deploy default haproxy if unset": {
-			featureGateEnabled:    true,
-			haproxyImages:         haproxyImages,
-			defaultVersionCmdline: defaultHAProxyVersion,
-			desiredHAProxyVersion: "",
-			expectedHAProxyImage:  haproxyImages[defaultHAProxyVersion],
+			expectedHAProxyVersion: defaultHAProxyVersion,
+			featureGateEnabled:     true,
+			haproxyImages:          haproxyImages,
+			defaultVersionCmdline:  defaultHAProxyVersion,
+			desiredHAProxyVersion:  "",
+			expectedHAProxyImage:   haproxyImages[defaultHAProxyVersion],
 		},
 		"should override default version if using annotation": {
-			featureGateEnabled:    true,
-			haproxyImages:         haproxyImages,
-			defaultVersionAnn:     operatorv1.HAProxyVersion28,
-			defaultVersionCmdline: operatorv1.HAProxyVersion32,
-			desiredHAProxyVersion: "",
-			expectedHAProxyImage:  haproxyImages[operatorv1.HAProxyVersion28],
+			expectedHAProxyVersion: haproxyVersion28,
+			featureGateEnabled:     true,
+			haproxyImages:          haproxyImages,
+			defaultVersionAnn:      haproxyVersion28,
+			defaultVersionCmdline:  haproxyVersion32,
+			desiredHAProxyVersion:  "",
+			expectedHAProxyImage:   haproxyImages[haproxyVersion28],
 		},
 		"should deploy default haproxy if unset and default is overridden": {
-			featureGateEnabled:    true,
-			haproxyImages:         haproxyImages,
-			defaultVersionCmdline: operatorv1.HAProxyVersion28,
-			desiredHAProxyVersion: "",
-			expectedHAProxyImage:  haproxyImages[operatorv1.HAProxyVersion28],
+			expectedHAProxyVersion: haproxyVersion28,
+			featureGateEnabled:     true,
+			haproxyImages:          haproxyImages,
+			defaultVersionCmdline:  haproxyVersion28,
+			desiredHAProxyVersion:  "",
+			expectedHAProxyImage:   haproxyImages[haproxyVersion28],
 		},
 		"should deploy router image if images map is not provided": {
 			featureGateEnabled:    true,
-			defaultVersionCmdline: operatorv1.HAProxyVersion28,
+			defaultVersionCmdline: haproxyVersion28,
 			desiredHAProxyVersion: "",
 			expectedHAProxyImage:  ingressControllerImage,
 		},
 		"should deploy haproxy 3.2": {
-			featureGateEnabled:    true,
-			haproxyImages:         haproxyImages,
-			defaultVersionCmdline: defaultHAProxyVersion,
-			desiredHAProxyVersion: operatorv1.HAProxyVersion32,
-			expectedHAProxyImage:  haproxyImages[operatorv1.HAProxyVersion32],
+			expectedHAProxyVersion: haproxyVersion32,
+			featureGateEnabled:     true,
+			haproxyImages:          haproxyImages,
+			defaultVersionCmdline:  defaultHAProxyVersion,
+			desiredHAProxyVersion:  haproxyVersion32,
+			expectedHAProxyImage:   haproxyImages[haproxyVersion32],
 		},
 		"should deploy haproxy 2.8": {
+			expectedHAProxyVersion: haproxyVersion28,
+			featureGateEnabled:     true,
+			haproxyImages:          haproxyImages,
+			defaultVersionCmdline:  defaultHAProxyVersion,
+			desiredHAProxyVersion:  haproxyVersion28,
+			expectedHAProxyImage:   haproxyImages[haproxyVersion28],
+		},
+		"should fail when requested haproxy image is missing": {
 			featureGateEnabled:    true,
+			haproxyImages:         map[operatorv1.HAProxyVersion]string{defaultHAProxyVersion: haproxyImages[defaultHAProxyVersion]},
+			defaultVersionCmdline: defaultHAProxyVersion,
+			desiredHAProxyVersion: alternateHAProxyVersion,
+			expectedError:         fmt.Sprintf("haproxy image for version %q is not available for ingresscontroller %q; ensure the operator is configured with --haproxy-image for this version", alternateHAProxyVersion, "default"),
+		},
+		"should fail when default haproxy image is missing": {
+			featureGateEnabled:    true,
+			haproxyImages:         map[operatorv1.HAProxyVersion]string{alternateHAProxyVersion: haproxyImages[alternateHAProxyVersion]},
+			defaultVersionCmdline: defaultHAProxyVersion,
+			expectedError:         fmt.Sprintf("haproxy images map is missing the default version '%s': %v", defaultHAProxyVersion, map[operatorv1.HAProxyVersion]string{alternateHAProxyVersion: haproxyImages[alternateHAProxyVersion]}),
+		},
+		"should ignore requested haproxy version if feature gate is disabled": {
+			featureGateEnabled:    false,
 			haproxyImages:         haproxyImages,
 			defaultVersionCmdline: defaultHAProxyVersion,
-			desiredHAProxyVersion: operatorv1.HAProxyVersion28,
-			expectedHAProxyImage:  haproxyImages[operatorv1.HAProxyVersion28],
+			desiredHAProxyVersion: alternateHAProxyVersion,
+			expectedHAProxyImage:  ingressControllerImage,
 		},
 		"should fail on invalid haproxy version": {
 			featureGateEnabled:    true,
@@ -999,6 +1110,10 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 			deployment, err := desiredRouterDeployment(ic, deploymentConfig, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
 			if test.expectedError == "" {
 				require.NoError(t, err, "invalid router Deployment")
+				effectiveVersion, image, err := getEffectiveHAProxyVersionAndImage(ic, deploymentConfig, ingressConfig)
+				require.NoError(t, err)
+				require.Equal(t, test.expectedHAProxyVersion, effectiveVersion)
+				require.Equal(t, test.expectedHAProxyImage, image)
 				initContainers := deployment.Spec.Template.Spec.InitContainers
 				require.Len(t, initContainers, 2, "len(initContainers)")
 				require.Equal(t, test.expectedHAProxyImage, initContainers[1].Image)
@@ -1101,7 +1216,7 @@ func TestDesiredRouterDeploymentSpecAndNetwork(t *testing.T) {
 
 	checkProbes(t, &deployment.Spec.Template.Spec.Containers[0], false)
 
-	haproxyContainer := getHAProxyContainer(t, deployment)
+	haproxyContainer := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
 	checkProbes(t, haproxyContainer, false)
 
 	expectedVolumes := []string{
@@ -1336,7 +1451,7 @@ func TestDesiredRouterDeploymentVariety(t *testing.T) {
 
 	checkProbes(t, &deployment.Spec.Template.Spec.Containers[0], true)
 
-	haproxyContainer := getHAProxyContainer(t, deployment)
+	haproxyContainer := getNamedInitContainer(t, deployment, routerHAProxyContainerName)
 	checkProbes(t, haproxyContainer, false)
 
 	expectedVolumeSecretPairs := map[string]string{
@@ -1825,6 +1940,155 @@ func TestDesiredRouterDeploymentMutualTLSHeaderFilter(t *testing.T) {
 			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, &configv1.Ingress{}, &configv1.Infrastructure{}, &configv1.APIServer{}, &configv1.Network{}, nil, false, false, nil, &configv1.Proxy{})
 			assert.NoError(t, err)
 			assert.NoError(t, checkDeploymentEnvironment(t, deployment, tc.expectedEnv))
+		})
+	}
+}
+
+// TestDesiredRouterDeploymentQAT verifies that the qatCryptoLimit unsupported
+// config override configures the QAT crypto resource on the haproxy container
+// and enables QAT in the router only when it is a positive number, and that it
+// is refused if the effective HAProxy version does not support QAT.
+func TestDesiredRouterDeploymentQAT(t *testing.T) {
+	haproxyImages := map[operatorv1.HAProxyVersion]string{
+		haproxyVersion28: "quay.io/openshift/haproxy:2.8",
+		haproxyVersion32: "quay.io/openshift/haproxy:3.2",
+		haproxyVersion34: "quay.io/openshift/haproxy:3.4",
+	}
+	testCases := []struct {
+		name                       string
+		unsupportedConfigOverrides string
+		// haproxyVersion is the desired version; the default is set to 3.4,
+		// which is the minimum supported for QAT.
+		haproxyVersion   operatorv1.HAProxyVersion
+		expectedQATLimit int64
+		expectedError    string
+	}{
+		{
+			name:                       "not-set",
+			unsupportedConfigOverrides: `{}`,
+		},
+		{
+			name:                       "set-to-1",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"1"}`,
+			expectedQATLimit:           1,
+		},
+		{
+			name:                       "set-to-4",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"4"}`,
+			expectedQATLimit:           4,
+		},
+		{
+			// 1000 is serialized in its canonical form, "1k".
+			name:                       "set-to-1000",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"1000"}`,
+			expectedQATLimit:           1000,
+		},
+		{
+			name:                       "set-to-0",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"0"}`,
+		},
+		{
+			name:                       "set-to-empty",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":""}`,
+		},
+		{
+			name:                       "set-to-negative",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"-1"}`,
+			expectedError:              `ingresscontroller "default" has invalid spec.unsupportedConfigOverrides.qatCryptoLimit: "-1" is not a non-negative integer`,
+		},
+		{
+			name:                       "set-to-invalid-value",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"banana"}`,
+			expectedError:              `ingresscontroller "default" has invalid spec.unsupportedConfigOverrides.qatCryptoLimit: "banana" is not a non-negative integer`,
+		},
+		{
+			name:                       "set-to-1-haproxy-3.4",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"1"}`,
+			haproxyVersion:             haproxyVersion34,
+			expectedQATLimit:           1,
+		},
+		{
+			name:                       "set-to-1-haproxy-3.2",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"1"}`,
+			haproxyVersion:             haproxyVersion32,
+			expectedError:              `ingresscontroller "default" has invalid spec.unsupportedConfigOverrides.qatCryptoLimit: QAT requires HAProxy 3.4 or newer, effective HAProxy version is "3.2"`,
+		},
+		{
+			name:                       "set-to-1-haproxy-2.8",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"1"}`,
+			haproxyVersion:             haproxyVersion28,
+			expectedError:              `ingresscontroller "default" has invalid spec.unsupportedConfigOverrides.qatCryptoLimit: QAT requires HAProxy 3.4 or newer, effective HAProxy version is "2.8"`,
+		},
+		{
+			name:                       "set-to-0-haproxy-3.2",
+			unsupportedConfigOverrides: `{"qatCryptoLimit":"0"}`,
+			haproxyVersion:             haproxyVersion32,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ic, ingressConfig, infraConfig, apiConfig, networkConfig, _, clusterProxyConfig := getRouterDeploymentComponents(t)
+			ic.Spec.UnsupportedConfigOverrides = runtime.RawExtension{
+				Raw: []byte(tc.unsupportedConfigOverrides),
+			}
+			ic.Spec.HAProxyVersion = tc.haproxyVersion
+
+			deploymentConfig := &Config{
+				IngressControllerImage:     ingressControllerImage,
+				HAProxyImages:              haproxyImages,
+				DefaultHAProxyVersion:      haproxyVersion34,
+				FeatureMultiHAProxyEnabled: true,
+			}
+
+			deployment, err := desiredRouterDeployment(ic, deploymentConfig, ingressConfig, infraConfig, apiConfig, networkConfig, nil, false, false, nil, clusterProxyConfig)
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+				return
+			}
+			require.NoError(t, err)
+
+			expectedEnv := []envData{{RouterQAT, false, ""}}
+			if tc.expectedQATLimit > 0 {
+				expectedEnv = []envData{{RouterQAT, true, "true"}}
+			}
+			assert.NoError(t, checkDeploymentEnvironment(t, deployment, expectedEnv))
+
+			haproxyResources := deployment.Spec.Template.Spec.InitContainers[1].Resources
+			if tc.expectedQATLimit > 0 {
+				// Extended resources require requests to be equal to limits.
+				requests, requestsFound := haproxyResources.Requests[QATCryptoResourceName]
+				if assert.True(t, requestsFound, "missing %s in haproxy requests", QATCryptoResourceName) {
+					assert.Equal(t, tc.expectedQATLimit, requests.Value(), "unexpected %s in haproxy requests", QATCryptoResourceName)
+				}
+				limits, limitsFound := haproxyResources.Limits[QATCryptoResourceName]
+				if assert.True(t, limitsFound, "missing %s in haproxy limits", QATCryptoResourceName) {
+					assert.Equal(t, tc.expectedQATLimit, limits.Value(), "unexpected %s in haproxy limits", QATCryptoResourceName)
+				}
+				assert.Len(t, haproxyResources.Limits, 1, "haproxy limits should only have the QAT resource")
+			} else {
+				assert.NotContains(t, haproxyResources.Requests, QATCryptoResourceName)
+				assert.Empty(t, haproxyResources.Limits)
+			}
+
+			// The original cpu and memory requests from the manifest must be preserved.
+			assert.Contains(t, haproxyResources.Requests, corev1.ResourceCPU)
+			assert.Contains(t, haproxyResources.Requests, corev1.ResourceMemory)
+
+			// The QAT resource is only assigned to the haproxy container.
+			routerResources := deployment.Spec.Template.Spec.Containers[0].Resources
+			assert.NotContains(t, routerResources.Requests, QATCryptoResourceName)
+			assert.NotContains(t, routerResources.Limits, QATCryptoResourceName)
+
+			// The deployment read back from the API server is decoded from
+			// its serialized form, and must not be seen as changed when
+			// compared with the desired one, otherwise every reconciliation
+			// would issue an update.
+			data, err := json.Marshal(deployment)
+			require.NoError(t, err)
+			stored := &appsv1.Deployment{}
+			require.NoError(t, json.Unmarshal(data, stored))
+			changed, _ := deploymentConfigChanged(stored, deployment)
+			assert.False(t, changed, "stored deployment should not differ from the desired one")
 		})
 	}
 }
@@ -2393,6 +2657,34 @@ func Test_deploymentConfigChanged(t *testing.T) {
 				}
 			},
 			expect: true,
+		},
+		{
+			description: "if the sidecar container QAT resource is added",
+			mutate: func(deployment *appsv1.Deployment) {
+				resources := &deployment.Spec.Template.Spec.InitContainers[1].Resources
+				resources.Requests[QATCryptoResourceName] = resource.MustParse("2")
+				resources.Limits = corev1.ResourceList{QATCryptoResourceName: resource.MustParse("2")}
+			},
+			expect: true,
+			assert: func(t *testing.T, deployment *appsv1.Deployment) {
+				resources := deployment.Spec.Template.Spec.InitContainers[1].Resources
+				assert.Contains(t, resources.Requests, QATCryptoResourceName)
+				assert.Contains(t, resources.Limits, QATCryptoResourceName)
+			},
+		},
+		{
+			description: "if the sidecar container QAT resource is removed",
+			mutateCurr: func(deployment *appsv1.Deployment) {
+				resources := &deployment.Spec.Template.Spec.InitContainers[1].Resources
+				resources.Requests[QATCryptoResourceName] = resource.MustParse("2")
+				resources.Limits = corev1.ResourceList{QATCryptoResourceName: resource.MustParse("2")}
+			},
+			expect: true,
+			assert: func(t *testing.T, deployment *appsv1.Deployment) {
+				resources := deployment.Spec.Template.Spec.InitContainers[1].Resources
+				assert.NotContains(t, resources.Requests, QATCryptoResourceName)
+				assert.NotContains(t, resources.Limits, QATCryptoResourceName)
+			},
 		},
 		{
 			description: "if the current init container slice is missing from an upgrade",

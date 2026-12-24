@@ -41,10 +41,8 @@ import (
 	gatewaystatuscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/gateway-status"
 	gatewayapicontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/gatewayapi"
 	gatewayclasscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/gatewayclass"
-	ingress "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/ingress"
 	ingresscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/ingress"
 	ingressclasscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/ingressclass"
-	listenersetstatuscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/listenerset-status"
 	statuscontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller/status"
 	"github.com/openshift/library-go/pkg/operator/events"
 
@@ -151,6 +149,10 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	if err != nil {
 		return nil, fmt.Errorf("failed fetching clusterversion: %w", err)
 	}
+	infraConfig, err := configClient.ConfigV1().Infrastructures().Get(ctx, operatorcontroller.InfrastructureClusterConfigName().Name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed fetching infrastructure: %w", err)
+	}
 	enabledCapabilities := sets.New[configv1.ClusterVersionCapability]()
 	for _, cap := range cv.Status.Capabilities.EnabledCapabilities {
 		enabledCapabilities.Insert(cap)
@@ -208,6 +210,7 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		DeprecatedHAProxyVersion:    config.DeprecatedHAProxyVersion,
 		IngressControllerDCMEnabled: ingressControllerDCMEnabled,
 		FeatureMultiHAProxyEnabled:  featureMultiHAProxyEnabled,
+		ControlPlaneTopology:        infraConfig.Status.ControlPlaneTopology,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to create ingress controller: %v", err)
 	}
@@ -251,10 +254,20 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	}
 	enableGatewayAPIManagementMode := gatewayAPIManagementModeEnabled && ingressCRDExists
 
+	// The canary node placement gate requires the operator Ingress CRD,
+	// which may not exist yet on clusters upgrading from releases that
+	// did not ship it.
+	canaryNodePlacementGateEnabled := featureGates.Enabled(features.FeatureGateIngressCanaryNodePlacement)
+	if canaryNodePlacementGateEnabled && !ingressCRDExists {
+		log.Info("IngressCanaryNodePlacement feature gate is enabled but CRD ingresses.operator.openshift.io is missing; canary node placement will remain disabled until the operator restarts")
+	}
+	canaryNodePlacementEnabled := canaryNodePlacementGateEnabled && ingressCRDExists
+
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(enableGatewayAPIManagementMode)
 
 	// Set up the status controller.
 	if _, err := statuscontroller.New(mgr, statuscontroller.Config{
+		ControlPlaneTopology:            infraConfig.Status.ControlPlaneTopology,
 		Namespace:                       config.Namespace,
 		IngressControllerImage:          config.IngressControllerImage,
 		HAProxyImages:                   config.HAProxyImages,
@@ -320,9 +333,10 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	// Canary can be disabled when running the operator locally.
 	if len(config.CanaryImage) != 0 {
 		if _, err := canarycontroller.New(mgr, canarycontroller.Config{
-			Namespace:   config.Namespace,
-			CanaryImage: config.CanaryImage,
-			Stop:        config.Stop,
+			Namespace:                  config.Namespace,
+			CanaryImage:                config.CanaryImage,
+			Stop:                       config.Stop,
+			CanaryNodePlacementEnabled: canaryNodePlacementEnabled,
 		}); err != nil {
 			return nil, fmt.Errorf("failed to create canary controller: %v", err)
 		}
@@ -393,11 +407,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		return nil, fmt.Errorf("failed to create gateway-networkpolicy controller: %w", err)
 	}
 
-	listenerSetStatusController, err := listenersetstatuscontroller.NewUnmanaged(mgr, modeAccessor)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create listenerset-status controller: %w", err)
-	}
-
 	// Set up the gatewayapi controller.
 	if _, err := gatewayapicontroller.New(mgr, gatewayapicontroller.Config{
 		MarketplaceEnabled:              marketplaceEnabled,
@@ -411,7 +420,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 			gatewayLabelController,
 			gatewayStatusController,
 			gatewayNetworkPolicyController,
-			listenerSetStatusController,
 		},
 	}); err != nil {
 		return nil, fmt.Errorf("failed to create gatewayapi controller: %w", err)
@@ -557,19 +565,15 @@ func (o *Operator) ensureDefaultIngressController(infraConfig *configv1.Infrastr
 		return err
 	}
 
-	// Set the replicas field to a non-nil value because otherwise its
-	// persisted value will be nil, which causes GETs on the /scale
-	// subresource to fail, which breaks the scaling client.  See also:
-	// https://github.com/kubernetes/kubernetes/pull/75210
-	replicas := ingress.DetermineReplicas(ingressConfig, infraConfig)
-
 	ic = &operatorv1.IngressController{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name.Name,
 			Namespace: name.Namespace,
 		},
 		Spec: operatorv1.IngressControllerSpec{
-			Replicas: &replicas,
+			TLSSecurityProfile: &configv1.TLSSecurityProfile{
+				Type: configv1.TLSProfileModernType,
+			},
 		},
 	}
 	if ingressConfig.Spec.LoadBalancer.Platform.Type == configv1.AWSPlatformType {
