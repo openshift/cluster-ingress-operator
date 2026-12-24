@@ -26,6 +26,7 @@ import (
 
 	logf "github.com/openshift/cluster-ingress-operator/pkg/log"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
+	"github.com/openshift/cluster-ingress-operator/pkg/resources/dnsrecord"
 	"github.com/openshift/cluster-ingress-operator/pkg/resources/status"
 )
 
@@ -264,7 +265,19 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	} else {
 		// Compute status conditions for LoadBalancer and DNS.
 		status.ComputeGatewayAPILoadBalancerStatus(childSvc, operandEvents.Items, gateway.GetGeneration(), &gateway.Status.Conditions)
-		status.ComputeGatewayAPIDNSStatus(dnsConfig, gateway.GetGeneration(), &gateway.Status, listenerToHostname, hostnameToDNSRecord)
+		// The DNS-service-publishing controller intentionally deletes/skips
+		// creating a DNSRecord for an in-cluster domain when this annotation
+		// forces Unmanaged DNS, so a missing DNSRecord for such a hostname
+		// must be reported the same as an existing Unmanaged DNSRecord, not
+		// as an unexpectedly missing one. An out-of-cluster domain always
+		// gets a real DNSRecord regardless of the annotation, so it is
+		// excluded here and keeps reporting an unexpected absence.
+		hostnamesWithSkippedDNSRecord, err := r.hostnamesWithSkippedDNSRecord(ctx, gateway, listenerToHostname, dnsConfig)
+		if err != nil {
+			log.Error(err, "error determining which hostnames have an intentionally-skipped DNSRecord")
+			errs = append(errs, err)
+		}
+		status.ComputeGatewayAPIDNSStatus(dnsConfig, gateway.GetGeneration(), &gateway.Status, listenerToHostname, hostnameToDNSRecord, hostnamesWithSkippedDNSRecord)
 	}
 
 	// The Gateway API specification limits Gateway status conditions to maxGatewayConditions (8).
@@ -289,6 +302,41 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 
 	return reconcile.Result{}, utilerrors.NewAggregate(errs)
+}
+
+// hostnamesWithSkippedDNSRecord returns the set of listener hostnames for
+// which the DNS-service-publishing controller intentionally does not create
+// a DNSRecord: in-cluster domains whose Gateway's DNS management policy
+// annotation forces Unmanaged DNS (see dnsPolicyForGatewayDomain and
+// ensureDNSRecordsForGateway in the gateway-service-dns controller). Only
+// these hostnames should have a missing DNSRecord reported the same as an
+// existing Unmanaged one; a missing DNSRecord for any other hostname
+// (including an out-of-cluster domain, which still gets a real DNSRecord
+// with an Unmanaged policy) remains an unexpected absence.
+//
+// If the Gateway's annotation does not force Unmanaged DNS, this returns an
+// empty set without consulting the infrastructure config, so Gateways that
+// don't use the annotation are unaffected even if that config is unavailable.
+func (r *reconciler) hostnamesWithSkippedDNSRecord(ctx context.Context, gateway *gatewayapiv1.Gateway, listenerToHostname map[gatewayapiv1.SectionName]gatewayapiv1.Hostname, dnsConfig *configv1.DNS) (map[string]bool, error) {
+	hostnames := make(map[string]bool)
+	if gateway.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] != string(operatorv1.UnmanagedLoadBalancerDNS) {
+		return hostnames, nil
+	}
+
+	infraConfig := &configv1.Infrastructure{}
+	if err := r.client.Get(ctx, types.NamespacedName{Name: "cluster"}, infraConfig); err != nil {
+		return hostnames, fmt.Errorf("failed to get infrastructure 'cluster': %w", err)
+	}
+	if infraConfig.Status.PlatformStatus == nil {
+		return hostnames, nil
+	}
+
+	for _, hostname := range listenerToHostname {
+		if dnsrecord.ManageDNSForDomain(string(hostname), infraConfig.Status.PlatformStatus, dnsConfig) {
+			hostnames[string(hostname)] = true
+		}
+	}
+	return hostnames, nil
 }
 
 // removeLoadBalancerAndDNSReadyConditions removes the LoadBalancerReady and
