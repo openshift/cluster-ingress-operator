@@ -86,6 +86,15 @@ var (
 		return gw
 	}
 
+	// withAnnotation sets the given annotation on the Gateway.
+	withAnnotation = func(gw *gatewayapiv1.Gateway, key, value string) *gatewayapiv1.Gateway {
+		if gw.Annotations == nil {
+			gw.Annotations = map[string]string{}
+		}
+		gw.Annotations[key] = value
+		return gw
+	}
+
 	svcFn = func(name string, labels map[string]string, ingresses ...corev1.LoadBalancerIngress) *corev1.Service {
 		return &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{
@@ -417,6 +426,69 @@ func Test_Reconcile(t *testing.T) {
 					Hostname: "something.somewhere.somehow",
 				}),
 				dnsRecordFn("openshift-ingress-dns", "gwapi.example.tld", iov1.UnmanagedDNS, exampleManagedGatewayLabel, iov1.DNSRecordStatus{}),
+			},
+			reconcileRequest: reqFn("openshift-ingress", "example-gateway"),
+			expectedConditions: []metav1.Condition{
+				{
+					Type:    string(gatewayapiv1.GatewayConditionAccepted),
+					Reason:  string(gatewayapiv1.GatewayReasonAccepted),
+					Status:  metav1.ConditionTrue,
+					Message: "Resource accepted",
+				},
+				{
+					Type:    string(gatewayapiv1.GatewayConditionProgrammed),
+					Reason:  string(gatewayapiv1.GatewayReasonProgrammed),
+					Status:  metav1.ConditionTrue,
+					Message: "Resource programmed, service created",
+				},
+				{
+					Type:               operatorv1.LoadBalancerReadyIngressConditionType,
+					Status:             metav1.ConditionTrue,
+					Reason:             "LoadBalancerProvisioned",
+					Message:            "The LoadBalancer service is provisioned",
+					ObservedGeneration: 8,
+				},
+				{
+					Type:               operatorv1.DNSReadyIngressConditionType,
+					Status:             metav1.ConditionFalse,
+					Reason:             "SomeListenersNotReady",
+					Message:            "One or more listeners have DNS provisioning issues",
+					ObservedGeneration: 8,
+				},
+			},
+			expectedListenerStatus: []gatewayapiv1.ListenerStatus{
+				{
+					Name: "listener1",
+					Conditions: []metav1.Condition{
+						{
+							Type:               operatorv1.DNSReadyIngressConditionType,
+							Status:             metav1.ConditionUnknown,
+							Reason:             "UnmanagedDNS",
+							Message:            "The DNS management policy is set to Unmanaged.",
+							ObservedGeneration: 8,
+						},
+					},
+				},
+			},
+			expectError: "",
+		},
+		{
+			name: "load balancer valid, dns unmanaged by annotation with no dnsrecord should be reported the same as an existing unmanaged dnsrecord",
+			existingObjects: []runtime.Object{
+				dnsConfigFn(true),
+				withAnnotation(gwFn("example-gateway", []gatewayapiv1.Listener{
+					{
+						Name:     "listener1",
+						Hostname: ptr.To(gatewayapiv1.Hostname("gwapi.example.tld")),
+					},
+				}, 8, exampleConditions...), operatorcontroller.GatewayDNSManagementPolicyAnnotation, string(operatorv1.UnmanagedLoadBalancerDNS)),
+				svcFn("openshift-ingress-lb", exampleManagedGatewayLabel, corev1.LoadBalancerIngress{
+					Hostname: "something.somewhere.somehow",
+				}),
+				// Deliberately no DNSRecord: the DNS-service-publishing
+				// controller intentionally deletes/skips creating one when
+				// this annotation forces Unmanaged DNS for an in-cluster
+				// domain.
 			},
 			reconcileRequest: reqFn("openshift-ingress", "example-gateway"),
 			expectedConditions: []metav1.Condition{

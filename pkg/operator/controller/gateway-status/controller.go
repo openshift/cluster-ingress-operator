@@ -264,7 +264,13 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	} else {
 		// Compute status conditions for LoadBalancer and DNS.
 		status.ComputeGatewayAPILoadBalancerStatus(childSvc, operandEvents.Items, gateway.GetGeneration(), &gateway.Status.Conditions)
-		status.ComputeGatewayAPIDNSStatus(dnsConfig, gateway.GetGeneration(), &gateway.Status, listenerToHostname, hostnameToDNSRecord)
+		// The DNS-service-publishing controller intentionally deletes/skips
+		// creating a DNSRecord for an in-cluster domain when this annotation
+		// forces Unmanaged DNS, so a missing DNSRecord in that case must be
+		// reported the same as an existing Unmanaged DNSRecord, not as an
+		// unexpectedly missing one.
+		annotationForcesUnmanagedDNS := gateway.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] == string(operatorv1.UnmanagedLoadBalancerDNS)
+		status.ComputeGatewayAPIDNSStatus(dnsConfig, gateway.GetGeneration(), &gateway.Status, listenerToHostname, hostnameToDNSRecord, annotationForcesUnmanagedDNS)
 	}
 
 	// The Gateway API specification limits Gateway status conditions to maxGatewayConditions (8).
