@@ -155,15 +155,15 @@ var (
 
 func TestComputeGatewayAPIListenerDNSStatus(t *testing.T) {
 	tests := []struct {
-		name                         string
-		listenerToHostname           map[gatewayapiv1.SectionName]gatewayapiv1.Hostname
-		hostnameToDNSRecord          map[string]*iov1.DNSRecord
-		gwstatus                     *gatewayapiv1.GatewayStatus
-		dnsConfig                    *configv1.DNS
-		generation                   int64
-		annotationForcesUnmanagedDNS bool
-		expectedListenerStatus       []gatewayapiv1.ListenerStatus
-		expectedGatewayConditions    []metav1.Condition
+		name                          string
+		listenerToHostname            map[gatewayapiv1.SectionName]gatewayapiv1.Hostname
+		hostnameToDNSRecord           map[string]*iov1.DNSRecord
+		gwstatus                      *gatewayapiv1.GatewayStatus
+		dnsConfig                     *configv1.DNS
+		generation                    int64
+		hostnamesWithSkippedDNSRecord map[string]bool
+		expectedListenerStatus        []gatewayapiv1.ListenerStatus
+		expectedGatewayConditions     []metav1.Condition
 	}{
 		{
 			name:               "a null listenerToHostname map should not mutate the listeners status nor Gateway status",
@@ -279,12 +279,12 @@ func TestComputeGatewayAPIListenerDNSStatus(t *testing.T) {
 			expectedGatewayConditions: expectDNSReadyOnStatus(false, 3),
 		},
 		{
-			name:                         "a null DNSRecord forced Unmanaged by the DNS management annotation should return DNSReady=Unknown with Reason=UnmanagedDNS",
-			dnsConfig:                    defaultDNSConfig,
-			generation:                   10,
-			listenerToHostname:           listenerToHostname,
-			hostnameToDNSRecord:          hostnameToDNSRecord,
-			annotationForcesUnmanagedDNS: true,
+			name:                          "a null DNSRecord forced Unmanaged by the DNS management annotation should return DNSReady=Unknown with Reason=UnmanagedDNS",
+			dnsConfig:                     defaultDNSConfig,
+			generation:                    10,
+			listenerToHostname:            listenerToHostname,
+			hostnameToDNSRecord:           hostnameToDNSRecord,
+			hostnamesWithSkippedDNSRecord: map[string]bool{"unexistent.example.com": true},
 			gwstatus: &gatewayapiv1.GatewayStatus{
 				Listeners: []gatewayapiv1.ListenerStatus{
 					{
@@ -319,6 +319,38 @@ func TestComputeGatewayAPIListenerDNSStatus(t *testing.T) {
 				},
 			},
 			expectedGatewayConditions: expectDNSReadyOnStatus(false, 10),
+		},
+		{
+			name:                "a null DNSRecord for a hostname absent from hostnamesWithSkippedDNSRecord should still return DNSReady=False with Reason=RecordNotFound",
+			dnsConfig:           defaultDNSConfig,
+			generation:          11,
+			listenerToHostname:  listenerToHostname,
+			hostnameToDNSRecord: hostnameToDNSRecord,
+			// Marks a different hostname as skipped; "unexistent.example.com"
+			// itself is deliberately not in the set.
+			hostnamesWithSkippedDNSRecord: map[string]bool{"some-other-hostname.example.com": true},
+			gwstatus: &gatewayapiv1.GatewayStatus{
+				Listeners: []gatewayapiv1.ListenerStatus{
+					{
+						Name: "unexistent",
+					},
+				},
+			},
+			expectedListenerStatus: []gatewayapiv1.ListenerStatus{
+				{
+					Name: "unexistent",
+					Conditions: []metav1.Condition{
+						{
+							Type:               "DNSReady",
+							Reason:             "RecordNotFound",
+							Status:             metav1.ConditionFalse,
+							Message:            "The wildcard record resource was not found.",
+							ObservedGeneration: 11,
+						},
+					},
+				},
+			},
+			expectedGatewayConditions: expectDNSReadyOnStatus(false, 11),
 		},
 		{
 			name:                "a null DNSRecord (no name) should return DNSReady=False",
@@ -798,7 +830,7 @@ func TestComputeGatewayAPIListenerDNSStatus(t *testing.T) {
 			if tt.name == "no DNSReady condition on listener level must remove the DNSReady from the gateway level" {
 				// do nothing
 			}
-			status.ComputeGatewayAPIDNSStatus(tt.dnsConfig, tt.generation, tt.gwstatus, tt.listenerToHostname, tt.hostnameToDNSRecord, tt.annotationForcesUnmanagedDNS)
+			status.ComputeGatewayAPIDNSStatus(tt.dnsConfig, tt.generation, tt.gwstatus, tt.listenerToHostname, tt.hostnameToDNSRecord, tt.hostnamesWithSkippedDNSRecord)
 			conditionsCmpOpts := []cmp.Option{
 				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime"),
 				cmpopts.EquateEmpty(),

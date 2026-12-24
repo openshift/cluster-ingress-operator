@@ -17,18 +17,22 @@ import (
 // condition merge
 // It deals with both DNSReady conditions on the Gateway level and on the listener level
 //
-// annotationForcesUnmanagedDNS indicates that the Gateway's DNS management
-// policy annotation forces Unmanaged DNS. When set, a listener whose hostname
-// has no DNSRecord is treated the same as an existing Unmanaged DNSRecord
+// hostnamesWithSkippedDNSRecord identifies listener hostnames for which the
+// DNS-service-publishing controller intentionally does not create a
+// DNSRecord: an in-cluster domain whose Gateway's DNS management policy
+// annotation forces Unmanaged DNS. For those hostnames only, a listener
+// with no DNSRecord is treated the same as an existing Unmanaged DNSRecord
 // (DNSReady=Unknown/UnmanagedDNS) rather than as an unexpectedly missing
-// record (DNSReady=False/RecordNotFound), since the DNS-service-publishing
-// controller intentionally does not create a DNSRecord in that case.
+// record (DNSReady=False/RecordNotFound). A hostname that is absent from
+// this set (e.g. an out-of-cluster domain, which always gets a real,
+// Unmanaged-policy DNSRecord) keeps reporting RecordNotFound if its
+// DNSRecord is missing.
 func ComputeGatewayAPIDNSStatus(dnsConfig *configv1.DNS,
 	generation int64,
 	gwstatus *gatewayapiv1.GatewayStatus,
 	listenerToHostname map[gatewayapiv1.SectionName]gatewayapiv1.Hostname,
 	hostnameToDNSRecord map[string]*iov1.DNSRecord,
-	annotationForcesUnmanagedDNS bool) {
+	hostnamesWithSkippedDNSRecord map[string]bool) {
 	// During the fetch of dnsRecord, it can come back as an empty structure instead
 	// of a null resource. In this case, we turn it into "null" again to keep
 	// the compatibility with ComputeLoadBalancerStatus
@@ -63,10 +67,10 @@ func ComputeGatewayAPIDNSStatus(dnsConfig *configv1.DNS,
 		}
 
 		// A missing DNSRecord is normally unexpected (RecordNotFound), but
-		// when the annotation forces Unmanaged DNS, the DNS-service-publishing
-		// controller intentionally deletes/skips creating the DNSRecord, so
-		// report it the same as an existing Unmanaged DNSRecord instead.
-		if dnsRecord == nil && annotationForcesUnmanagedDNS {
+		// for a hostname whose DNSRecord is intentionally skipped (an
+		// in-cluster domain whose annotation forces Unmanaged DNS), report
+		// it the same as an existing Unmanaged DNSRecord instead.
+		if dnsRecord == nil && hostnamesWithSkippedDNSRecord[string(hostname)] {
 			dnsRecord = &iov1.DNSRecord{
 				Spec: iov1.DNSRecordSpec{
 					DNSManagementPolicy: iov1.UnmanagedDNS,

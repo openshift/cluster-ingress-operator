@@ -48,6 +48,21 @@ var (
 		return cfg
 	}
 
+	// infraConfigFn returns an Infrastructure 'cluster' object on a platform
+	// (AWS) for which dnsrecord.ManageDNSForDomain distinguishes in-cluster
+	// domains (subdomains of the DNS config's base domain) from
+	// out-of-cluster ones, rather than treating every domain as in-cluster.
+	infraConfigFn = func() *configv1.Infrastructure {
+		return &configv1.Infrastructure{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+			Status: configv1.InfrastructureStatus{
+				PlatformStatus: &configv1.PlatformStatus{
+					Type: configv1.AWSPlatformType,
+				},
+			},
+		}
+	}
+
 	gwFn = func(name string, listeners []gatewayapiv1.Listener, generation int64, conditions ...metav1.Condition) *gatewayapiv1.Gateway {
 		listenerStatus := make([]gatewayapiv1.ListenerStatus, len(listeners))
 		for i, l := range listeners {
@@ -476,6 +491,7 @@ func Test_Reconcile(t *testing.T) {
 			name: "load balancer valid, dns unmanaged by annotation with no dnsrecord should be reported the same as an existing unmanaged dnsrecord",
 			existingObjects: []runtime.Object{
 				dnsConfigFn(true),
+				infraConfigFn(),
 				withAnnotation(gwFn("example-gateway", []gatewayapiv1.Listener{
 					{
 						Name:     "listener1",
@@ -528,6 +544,89 @@ func Test_Reconcile(t *testing.T) {
 							Status:             metav1.ConditionUnknown,
 							Reason:             "UnmanagedDNS",
 							Message:            "The DNS management policy is set to Unmanaged.",
+							ObservedGeneration: 8,
+						},
+					},
+				},
+			},
+			expectError: "",
+		},
+		{
+			name: "load balancer valid, dns unmanaged by annotation but listener hostname is out-of-cluster with no dnsrecord should still report RecordNotFound",
+			existingObjects: []runtime.Object{
+				dnsConfigFn(true),
+				infraConfigFn(),
+				withAnnotation(gwFn("example-gateway", []gatewayapiv1.Listener{
+					{
+						Name:     "in-cluster-listener",
+						Hostname: ptr.To(gatewayapiv1.Hostname("gwapi.example.tld")),
+					},
+					{
+						Name:     "out-of-cluster-listener",
+						Hostname: ptr.To(gatewayapiv1.Hostname("gwapi.other-domain.tld")),
+					},
+				}, 8, exampleConditions...), operatorcontroller.GatewayDNSManagementPolicyAnnotation, string(operatorv1.UnmanagedLoadBalancerDNS)),
+				svcFn("openshift-ingress-lb", exampleManagedGatewayLabel, corev1.LoadBalancerIngress{
+					Hostname: "something.somewhere.somehow",
+				}),
+				// Deliberately no DNSRecord for either listener. The
+				// in-cluster hostname's DNSRecord is intentionally skipped
+				// because the annotation forces Unmanaged DNS, but the
+				// out-of-cluster hostname's DNSRecord would normally still
+				// be created by the DNS-service-publishing controller (with
+				// an Unmanaged policy) regardless of the annotation, so its
+				// absence here is unexpected.
+			},
+			reconcileRequest: reqFn("openshift-ingress", "example-gateway"),
+			expectedConditions: []metav1.Condition{
+				{
+					Type:    string(gatewayapiv1.GatewayConditionAccepted),
+					Reason:  string(gatewayapiv1.GatewayReasonAccepted),
+					Status:  metav1.ConditionTrue,
+					Message: "Resource accepted",
+				},
+				{
+					Type:    string(gatewayapiv1.GatewayConditionProgrammed),
+					Reason:  string(gatewayapiv1.GatewayReasonProgrammed),
+					Status:  metav1.ConditionTrue,
+					Message: "Resource programmed, service created",
+				},
+				{
+					Type:               operatorv1.LoadBalancerReadyIngressConditionType,
+					Status:             metav1.ConditionTrue,
+					Reason:             "LoadBalancerProvisioned",
+					Message:            "The LoadBalancer service is provisioned",
+					ObservedGeneration: 8,
+				},
+				{
+					Type:               operatorv1.DNSReadyIngressConditionType,
+					Status:             metav1.ConditionFalse,
+					Reason:             "SomeListenersNotReady",
+					Message:            "One or more listeners have DNS provisioning issues",
+					ObservedGeneration: 8,
+				},
+			},
+			expectedListenerStatus: []gatewayapiv1.ListenerStatus{
+				{
+					Name: "in-cluster-listener",
+					Conditions: []metav1.Condition{
+						{
+							Type:               operatorv1.DNSReadyIngressConditionType,
+							Status:             metav1.ConditionUnknown,
+							Reason:             "UnmanagedDNS",
+							Message:            "The DNS management policy is set to Unmanaged.",
+							ObservedGeneration: 8,
+						},
+					},
+				},
+				{
+					Name: "out-of-cluster-listener",
+					Conditions: []metav1.Condition{
+						{
+							Type:               operatorv1.DNSReadyIngressConditionType,
+							Status:             metav1.ConditionFalse,
+							Reason:             "RecordNotFound",
+							Message:            "The wildcard record resource was not found.",
 							ObservedGeneration: 8,
 						},
 					},
