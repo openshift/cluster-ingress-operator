@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	operatorv1 "github.com/openshift/api/operator/v1"
-	operatorv1alpha1 "github.com/openshift/api/operator/v1alpha1"
 
 	logf "github.com/openshift/cluster-ingress-operator/pkg/log"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
@@ -70,18 +69,18 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 	})
 	gatewayListenersChanged := predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldGateway := e.ObjectOld.(*gatewayapiv1.Gateway)
-			newGateway := e.ObjectNew.(*gatewayapiv1.Gateway)
-			// A DNSRecord CR needs to be updated if the hostname
-			// has changed (a listener's port and protocol have
-			// no bearing on the DNS record), or if the annotation
-			// that overrides the DNS management policy has
-			// changed.
-			hostnamesChanged := gatewayListenersHostnamesChanged(oldGateway.Spec.Listeners, newGateway.Spec.Listeners)
-			dnsPolicyAnnotationChanged := oldGateway.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] != newGateway.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation]
-			changed := hostnamesChanged || dnsPolicyAnnotationChanged
+			old := e.ObjectOld.(*gatewayapiv1.Gateway)
+			new := e.ObjectNew.(*gatewayapiv1.Gateway)
+			// A DNSRecord CR needs to be updated if the
+			// hostname, the Gateway's gatewayClassName, or the
+			// annotation that overrides the DNS management
+			// policy has changed (a listener's port and protocol
+			// have no bearing on the DNS record).
+			changed := old.Spec.GatewayClassName != new.Spec.GatewayClassName ||
+				gatewayListenersHostnamesChanged(old.Spec.Listeners, new.Spec.Listeners) ||
+				old.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] != new.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation]
 			if changed {
-				log.Info("Listener hostname or DNS management policy annotation changed", "gateway", newGateway.Name)
+				log.Info("Gateway listener hostnames, gatewayClassName, or DNS management policy annotation changed", "gateway", new.Name)
 			}
 			return changed
 		},
@@ -130,7 +129,7 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 	// TechPreview/DevPreview clusters.
 	if modeAccessor != nil && modeAccessor.GateEnabled() {
 		ingressToServices := operatorcontroller.IngressWakeUpMapper(operatorCache, func() client.ObjectList { return &corev1.ServiceList{} }, client.InNamespace(config.OperandNamespace), client.HasLabels{operatorcontroller.ManagedByIstioLabelKey})
-		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorv1alpha1.Ingress{}, handler.EnqueueRequestsFromMapFunc(ingressToServices), operatorcontroller.GatewayAPIModeChangePredicate())); err != nil {
+		if err := c.Watch(source.Kind[client.Object](operatorCache, &operatorv1.Ingress{}, handler.EnqueueRequestsFromMapFunc(ingressToServices), operatorcontroller.GatewayAPIModeChangePredicate())); err != nil {
 			return nil, err
 		}
 	}
@@ -211,6 +210,12 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	}
 
 	dnsConfig := &configv1.DNS{}
+	// ClusterIP gateways have no external load balancer address for DNS records.
+	// Remove stale records when a DNS-supported Gateway switches to the ClusterIP GatewayClass.
+	if gateway.Spec.GatewayClassName == operatorcontroller.OpenShiftClusterIPGatewayClassName {
+		errs := r.deleteStaleDNSRecordsForGateway(ctx, &gateway, &service, nil)
+		return reconcile.Result{}, utilerrors.NewAggregate(errs)
+	}
 	if err := r.client.Get(ctx, types.NamespacedName{Name: "cluster"}, dnsConfig); err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to get dns 'cluster': %v", err)
 	}
@@ -296,7 +301,7 @@ func (r *reconciler) ensureDNSRecordsForGateway(ctx context.Context, gateway *ga
 			continue
 		}
 
-		_, _, err := dnsrecord.EnsureDNSRecord(r.client, name, labels, ownerRef, domain, dnsPolicy, service)
+		_, _, err := dnsrecord.EnsureDNSRecord(r.client, name, labels, ownerRef, domain, dnsPolicy, service, infraConfig.Status.PlatformStatus)
 		errs = append(errs, err)
 	}
 	return errs
