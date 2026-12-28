@@ -1719,24 +1719,20 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 		name                       string
 		configurationManagement    operatorv1.IngressControllerConfigurationManagement
 		unsupportedConfigOverrides string
-		dcmEnabled                 bool
 		expectedEnv                []envData
 	}{
 		{
-			name:       "featuregate-enabled-configurationManagement-omitted-default-values",
-			dcmEnabled: true,
+			name: "configurationManagement-omitted-default-values",
 			/* configurationManagement omitted. */
 			expectedEnv: notSet,
 		},
 		{
-			name:                    "featuregate-enabled-configurationManagement-ForkAndReload-default-values",
-			dcmEnabled:              true,
+			name:                    "configurationManagement-ForkAndReload-default-values",
 			configurationManagement: operatorv1.IngressControllerConfigurationManagementForkAndReload,
 			expectedEnv:             notSet,
 		},
 		{
-			name:                    "featuregate-enabled-configurationManagement-Dynamic-default-values",
-			dcmEnabled:              true,
+			name:                    "configurationManagement-Dynamic-default-values",
 			configurationManagement: operatorv1.IngressControllerConfigurationManagementDynamic,
 			expectedEnv: []envData{
 				{"ROUTER_HAPROXY_CONFIG_MANAGER", true, "true"},
@@ -1745,23 +1741,30 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 			},
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-omitted-max-servers",
+			name:                       "configurationManagement-omitted-max-servers",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"7"}`,
-			dcmEnabled:                 true,
 			/* configurationManagement omitted. */
 			expectedEnv: notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-ForkAndReload-max-servers",
+			name:                       "configurationManagement-ForkAndReload-max-servers",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"7"}`,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementForkAndReload,
-			dcmEnabled:                 true,
 			expectedEnv:                notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-Dynamic-max-servers-lower-limit",
+			name:                       "configurationManagement-Dynamic-max-servers",
+			unsupportedConfigOverrides: `{"maxDynamicServers":"7"}`,
+			configurationManagement:    operatorv1.IngressControllerConfigurationManagementDynamic,
+			expectedEnv: []envData{
+				{"ROUTER_HAPROXY_CONFIG_MANAGER", true, "true"},
+				{"ROUTER_MAX_DYNAMIC_SERVERS", true, "7"},
+				{"ROUTER_BLUEPRINT_ROUTE_POOL_SIZE", true, "0"},
+			},
+		},
+		{
+			name:                       "configurationManagement-Dynamic-max-servers-lower-limit",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"0"}`,
-			dcmEnabled:                 true,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementDynamic,
 			expectedEnv: []envData{
 				{"ROUTER_HAPROXY_CONFIG_MANAGER", true, "true"},
@@ -1770,23 +1773,20 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 			},
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-omitted-max-servers-invalid-value",
+			name:                       "configurationManagement-omitted-max-servers-invalid-value",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"10K"}`,
-			dcmEnabled:                 true,
 			/* configurationManagement omitted. */
 			expectedEnv: notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-ForkAndReload-max-servers-invalid-value",
+			name:                       "configurationManagement-ForkAndReload-max-servers-invalid-value",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"10K"}`,
-			dcmEnabled:                 true,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementForkAndReload,
 			expectedEnv:                notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-Dynamic-max-servers-invalid-value",
+			name:                       "configurationManagement-Dynamic-max-servers-invalid-value",
 			unsupportedConfigOverrides: `{"maxDynamicServers":"10K"}`,
-			dcmEnabled:                 true,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementDynamic,
 			expectedEnv: []envData{
 				{"ROUTER_HAPROXY_CONFIG_MANAGER", true, "true"},
@@ -1795,59 +1795,22 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 			},
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-omitted-dcm-override",
+			name:                       "configurationManagement-omitted-dcm-override",
 			unsupportedConfigOverrides: `{"dynamicConfigManager":"false","maxDynamicServers":"7"}`,
-			dcmEnabled:                 true,
 			/* configurationManagement omitted. */
 			expectedEnv: notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-ForkAndReload-dcm-override",
+			name:                       "configurationManagement-ForkAndReload-dcm-override",
 			unsupportedConfigOverrides: `{"dynamicConfigManager":"false","maxDynamicServers":"7"}`,
-			dcmEnabled:                 true,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementForkAndReload,
 			expectedEnv:                notSet,
 		},
 		{
-			name:                       "featuregate-enabled-configurationManagement-Dynamic-dcm-override",
+			name:                       "configurationManagement-Dynamic-dcm-override",
 			unsupportedConfigOverrides: `{"dynamicConfigManager":"false","maxDynamicServers":"7"}`,
-			dcmEnabled:                 true,
 			configurationManagement:    operatorv1.IngressControllerConfigurationManagementDynamic,
 			expectedEnv:                notSet,
-		},
-		{
-			name:       "featuregate-disabled-default-values",
-			dcmEnabled: false,
-			/* configurationManagement omitted. */
-			expectedEnv: notSet,
-		},
-		{
-			name:                    "featuregate-disabled-configurationManagement-ForkAndReload-default-values",
-			dcmEnabled:              false,
-			configurationManagement: operatorv1.IngressControllerConfigurationManagementForkAndReload,
-			expectedEnv:             notSet,
-		},
-		{
-			name:                    "featuregate-disabled-configurationManagement-Dynamic-default-values",
-			dcmEnabled:              false,
-			configurationManagement: operatorv1.IngressControllerConfigurationManagementDynamic,
-			expectedEnv:             notSet,
-		},
-		{
-			name:                       "featuregate-disabled-max-servers",
-			unsupportedConfigOverrides: `{"maxDynamicServers":"7"}`,
-			dcmEnabled:                 false,
-			expectedEnv:                notSet,
-		},
-		{
-			name:                       "featuregate-disabled-dcm-override",
-			unsupportedConfigOverrides: `{"dynamicConfigManager":"true","maxDynamicServers":"100"}`,
-			dcmEnabled:                 false,
-			expectedEnv: []envData{
-				{"ROUTER_HAPROXY_CONFIG_MANAGER", true, "true"},
-				{"ROUTER_MAX_DYNAMIC_SERVERS", true, "100"},
-				{"ROUTER_BLUEPRINT_ROUTE_POOL_SIZE", true, "0"},
-			},
 		},
 	}
 	for _, tc := range testCases {
@@ -1872,7 +1835,7 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 				},
 			}
 
-			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage, IngressControllerDCMEnabled: tc.dcmEnabled}, &configv1.Ingress{}, &configv1.Infrastructure{}, &configv1.APIServer{}, &configv1.Network{}, nil, false, false, nil, &configv1.Proxy{})
+			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, &configv1.Ingress{}, &configv1.Infrastructure{}, &configv1.APIServer{}, &configv1.Network{}, nil, false, false, nil, &configv1.Proxy{})
 			if err != nil {
 				t.Error(err)
 			}
