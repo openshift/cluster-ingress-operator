@@ -44,12 +44,6 @@ import (
 )
 
 const (
-	// The expected OSSM subscription name.
-	expectedSubscriptionName = "servicemeshoperator3"
-	// The expected OSSM catalog source name.
-	expectedCatalogSourceName = "redhat-operators"
-	// The expected catalog source namespace.
-	expectedCatalogSourceNamespace = "openshift-marketplace"
 	// The test gateway name used in multiple places.
 	testGatewayName = "test-gateway"
 	// gwapiCRDVAPName is the name of the ingress operator's Validating Admission Policy (VAP).
@@ -108,11 +102,6 @@ var defaultRoutename = ""
 // so that they run via the openshift/release test configuration.
 func TestGatewayAPI(t *testing.T) {
 
-	gatewayAPIWithoutOLMEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIWithoutOLM)
-	if err != nil {
-		t.Fatalf("error checking without olm feature gate enabled status: %v", err)
-	}
-
 	gatewayAPIManagementModeFGEnabled, err := isFeatureGateEnabled(features.FeatureGateGatewayAPIManagementMode)
 	if err != nil {
 		t.Fatalf("error checking GatewayAPIManagementMode feature gate enabled status: %v", err)
@@ -132,20 +121,15 @@ func TestGatewayAPI(t *testing.T) {
 			}
 			t.Errorf("failed to delete gateway %q: %v", testGateway.Name, err)
 		}
-		// TODO: Uninstall OSSM after test is completed.
 	})
 
 	t.Run("testGatewayAPIResources", testGatewayAPIResources)
 	t.Run("testGatewayAPIObjects", testGatewayAPIObjects)
 	t.Run("testGatewayAPIManualDeployment", testGatewayAPIManualDeployment)
-	if gatewayAPIWithoutOLMEnabled {
-		t.Run("testGatewayAPIIstioInstallationSailLibrary", testGatewayAPIIstioInstallationSailLibrary)
-		t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
-		t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
-		t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
-	} else {
-		t.Run("testGatewayAPIIstioInstallationOLM", testGatewayAPIIstioInstallationOLM)
-	}
+	t.Run("testGatewayAPIIstioInstallation", testGatewayAPIIstioInstallation)
+	t.Run("testGatewayAPIManagedProfileClusterIP", testGatewayAPIManagedProfileClusterIP)
+	t.Run("testGatewayAPIManagedProfileVAPProtection", testGatewayAPIManagedProfileVAPProtection)
+	t.Run("testGatewayAPIManagedProfilesLifecycle", testGatewayAPIManagedProfilesLifecycle)
 	t.Run("testGatewayAPIDNS", testGatewayAPIDNS)
 	t.Run("testGatewayAPIDNSListenerUpdate", testGatewayAPIDNSListenerUpdate)
 	t.Run("testGatewayAPIDNSListenerWithNoHostname", testGatewayAPIDNSListenerWithNoHostname)
@@ -170,9 +154,7 @@ func TestGatewayAPI(t *testing.T) {
 		t.Run("testGatewayAPIManagementModeUnmanaged", testGatewayAPIManagementModeUnmanaged)
 		t.Run("testGatewayAPIManagementModeTakeover", testGatewayAPIManagementModeTakeover)
 	}
-	if gatewayAPIWithoutOLMEnabled {
-		t.Run("testGatewayAPIIstioUninstallSailLibrary", testGatewayAPIIstioUninstallSailLibrary)
-	}
+	t.Run("testGatewayAPIIstioUninstall", testGatewayAPIIstioUninstall)
 
 }
 
@@ -200,62 +182,8 @@ func testGatewayAPIResources(t *testing.T) {
 	}
 }
 
-// testGatewayAPIIstioInstallationOLM verifies that once the gatewayclass is
-// created, the following operations are completed automatically and
-// successfully:
-//
-//   - The required Subscription and CatalogSource are created.
-//
-//   - The OSSM operator is installed successfully, and it reports status
-//     Running and Ready.
-//
-//   - Istiod is installed successfully and has status Running and Ready.
-//
-//   - The Istio CR is created successfully.
-//
-//   - If the Istio and Subscription CRs are deleted, they are recreated
-//     automatically.
-func testGatewayAPIIstioInstallationOLM(t *testing.T) {
-	t.Log("Checking for the Subscription...")
-	if err := assertSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to find expected Subscription %s: %v", expectedSubscriptionName, err)
-	}
-	t.Log("Checking for the CatalogSource...")
-	if err := assertCatalogSource(t, expectedCatalogSourceNamespace, expectedCatalogSourceName); err != nil {
-		t.Fatalf("failed to find expected CatalogSource %s: %v", expectedCatalogSourceName, err)
-	}
-	t.Log("Checking for the OSSM operator deployment and pods...")
-	if err := assertOSSMOperator(t); err != nil {
-		t.Fatalf("failed to find expected Istio operator: %v", err)
-	}
-	t.Log("Checking for the Istiod pods...")
-	if err := assertIstiodControlPlane(t); err != nil {
-		t.Fatalf("failed to find expected Istiod control plane: %v", err)
-	}
-	t.Log("Checking for the Istio CR...")
-	if err := assertIstio(t); err != nil {
-		t.Fatalf("failed to find expected Istio: %v", err)
-	}
-	t.Log("Deleting the Istio CR...")
-	if err := deleteExistingIstio(t); err != nil {
-		t.Fatalf("failed to delete existing Istio: %v", err)
-	}
-	t.Log("Checking that the Istio CR gets recreated...")
-	if err := assertIstio(t); err != nil {
-		t.Fatalf("failed to find expected Istio: %v", err)
-	}
-	t.Log("Deleting the Subscription...")
-	if err := deleteExistingSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to delete existing Subscription %s: %v", expectedSubscriptionName, err)
-	}
-	t.Log("Checking that the Subscription gets recreated...")
-	if err := assertSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("failed to find expected Subscription %s: %v", expectedSubscriptionName, err)
-	}
-}
-
-// testGatewayAPIIstioInstallationSailLibrary verifies that when using the Sail
-// Library installation path (without OLM), the following operations are
+// testGatewayAPIIstioInstallation verifies that when using the Sail
+// Library installation path, the following operations are
 // completed automatically and successfully:
 //
 //   - Istiod is installed successfully and has status Running and Ready.
@@ -265,11 +193,7 @@ func testGatewayAPIIstioInstallationOLM(t *testing.T) {
 //   - The GatewayClass has the sail library finalizer.
 //
 //   - The GatewayClass has ControllerInstalled and CRDsReady status conditions.
-//
-//   - No Subscription exists (unlike the OLM path).
-//
-//   - No Istio CR exists (unlike the OLM path).
-func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
+func testGatewayAPIIstioInstallation(t *testing.T) {
 	t.Log("Checking for the Istiod pods...")
 	if err := assertIstiodControlPlane(t); err != nil {
 		t.Fatalf("failed to find expected Istiod control plane: %v", err)
@@ -286,23 +210,15 @@ func testGatewayAPIIstioInstallationSailLibrary(t *testing.T) {
 	if err := assertGatewayClassConditions(t, "openshift-default"); err != nil {
 		t.Fatalf("GatewayClass does not have expected conditions: %v", err)
 	}
-	t.Log("Verifying that no OLM Subscription exists...")
-	if err := assertNoSubscription(t, openshiftOperatorsNamespace, expectedSubscriptionName); err != nil {
-		t.Fatalf("unexpected OLM Subscription found: %v", err)
-	}
-	t.Log("Verifying that no Istio CR exists...")
-	if err := assertNoIstio(t); err != nil {
-		t.Fatalf("unexpected Istio CR found: %v", err)
-	}
 	t.Log("Checking managed GatewayClass profiles and ConfigMap defaults...")
 	if err := assertManagedGatewayClassProfiles(t); err != nil {
 		t.Fatalf("managed GatewayClass profiles are not installed: %v", err)
 	}
 }
 
-// testGatewayAPIIstioUninstallSailLibrary verifies that when the GatewayClass
+// testGatewayAPIIstioUninstall verifies that when the GatewayClass
 // is deleted, Istio is fully uninstalled via the Sail Library.
-func testGatewayAPIIstioUninstallSailLibrary(t *testing.T) {
+func testGatewayAPIIstioUninstall(t *testing.T) {
 	t.Log("Deleting the GatewayClass openshift-default...")
 	gwc := &gatewayapiv1.GatewayClass{}
 	gwc.Name = "openshift-default"

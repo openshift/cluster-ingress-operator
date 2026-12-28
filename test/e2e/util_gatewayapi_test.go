@@ -18,14 +18,12 @@ import (
 	"testing"
 	"time"
 
-	sailv1 "github.com/istio-ecosystem/sail-operator/api/v1"
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	v1 "github.com/openshift/api/operatoringress/v1"
 	operatorclient "github.com/openshift/cluster-ingress-operator/pkg/operator/client"
 	operatorcontroller "github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 	util "github.com/openshift/cluster-ingress-operator/pkg/util"
-	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 
 	"github.com/google/go-cmp/cmp"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -57,15 +55,8 @@ const (
 	allNamespaces     = "All"
 	defaultPortNumber = 80
 
-	// openshiftOperatorsNamespace holds the expected OSSM subscription and Istio operator pod.
-	openshiftOperatorsNamespace = "openshift-operators"
-	// openshiftIstioOperatorDeploymentName holds the expected Service Mesh
-	// operator deployment name.
-	openshiftIstioOperatorDeploymentName = "servicemesh-operator3"
 	// openshiftIstiodDeploymentName holds the expected istiod deployment name
 	openshiftIstiodDeploymentName = "istiod-openshift-gateway"
-	// openshiftIstioName holds the expected Istio CR name.
-	openshiftIstioName = "openshift-gateway"
 	// cvoNamespace is the namespace of cluster version operator (CVO).
 	cvoNamespace = "openshift-cluster-version"
 	// cvoDeploymentName is the name of cluster version operator's deployment.
@@ -907,15 +898,8 @@ func createGatewayClass(t *testing.T, name, controllerName string) (*gatewayapiv
 	t.Helper()
 
 	gatewayClass := buildGatewayClass(name, controllerName)
-	customCatalog := os.Getenv("CUSTOM_CATALOG_SOURCE")
-	ossmVersion := os.Getenv("CUSTOM_OSSM_VERSION")
-	ossmChannel := os.Getenv("CUSTOM_OSSM_CHANNEL")
-	istioVersion := os.Getenv("CUSTOM_ISTIO_VERSION")
-	if customCatalog != "" && ossmVersion != "" && ossmChannel != "" && istioVersion != "" {
+	if istioVersion := os.Getenv("CUSTOM_ISTIO_VERSION"); istioVersion != "" {
 		gatewayClass.Annotations = map[string]string{
-			"unsupported.do-not-use.openshift.io/ossm-catalog":  customCatalog,
-			"unsupported.do-not-use.openshift.io/ossm-channel":  ossmChannel,
-			"unsupported.do-not-use.openshift.io/ossm-version":  ossmVersion,
 			"unsupported.do-not-use.openshift.io/istio-version": istioVersion,
 		}
 	}
@@ -1096,126 +1080,6 @@ func buildGWAPICRDFromName(name string) *apiextensionsv1.CustomResourceDefinitio
 	return crd
 }
 
-// assertSubscription checks if the Subscription of the given name exists and returns an error if not.
-func assertSubscription(t *testing.T, namespace, subName string) error {
-	t.Helper()
-	subscription := &operatorsv1alpha1.Subscription{}
-	nsName := types.NamespacedName{Namespace: namespace, Name: subName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, subscription); err != nil {
-			t.Logf("failed to get subscription %s, retrying...", subName)
-			return false, nil
-		}
-		t.Logf("found subscription %s at installed version %s", subscription.Name, subscription.Status.InstalledCSV)
-		return true, nil
-	})
-	return err
-}
-
-// assertNoSubscription verifies that no Subscription exists with the given name
-// and returns an error if one is found.
-func assertNoSubscription(t *testing.T, namespace, subName string) error {
-	t.Helper()
-	subscription := &operatorsv1alpha1.Subscription{}
-	nsName := types.NamespacedName{Namespace: namespace, Name: subName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, subscription); err != nil {
-			if kerrors.IsNotFound(err) {
-				t.Logf("verified that subscription %s does not exist (as expected)", subName)
-				return true, nil
-			}
-			t.Logf("failed to get subscription %s, retrying...", subName)
-			return false, nil
-		}
-		t.Logf("found subscription %s at installed version %s, but it should not exist", subscription.Name, subscription.Status.InstalledCSV)
-		return false, fmt.Errorf("subscription %s should not exist in Sail Library mode", subName)
-	})
-	return err
-}
-
-// deleteExistingSubscription deletes if the subscription of the given name exists and returns an error if not.
-func deleteExistingSubscription(t *testing.T, namespace, subName string) error {
-	t.Helper()
-	existingSubscription := &operatorsv1alpha1.Subscription{}
-	newSubscription := &operatorsv1alpha1.Subscription{}
-	nsName := types.NamespacedName{Namespace: namespace, Name: subName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, existingSubscription); err != nil {
-			t.Logf("failed to get Subscription %s: %v", nsName.Name, err)
-			return false, nil
-		}
-		return true, nil
-	})
-	if err != nil {
-		return fmt.Errorf("timed out getting subscription %s: %w", nsName.Name, err)
-	}
-	// deleting Subscription.
-	err = kclient.Delete(context.Background(), existingSubscription)
-	if err != nil {
-		return err
-	}
-	err = wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 1*time.Minute, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, newSubscription); err != nil {
-			if kerrors.IsNotFound(err) {
-				return true, nil
-			}
-			t.Logf("failed to get deleted subscription %s: %v", nsName.Name, err)
-			return false, nil
-		}
-		// if new Subscription got recreated while the poll ensures the Subscription is deleted.
-		if newSubscription != nil && newSubscription.UID != existingSubscription.UID {
-			return true, nil
-		}
-		t.Logf("Subscription %s still exists", nsName.Name)
-		return false, nil
-	})
-	if err != nil {
-		return fmt.Errorf("timed out waiting for Subscription %s to be deleted: %v", nsName.Name, err)
-	}
-	t.Logf("deleted Subscription %s", nsName.Name)
-	return nil
-
-}
-
-// assertOSSMOperator checks if the OSSM Istio operator gets successfully installed
-// and returns an error if not.
-func assertOSSMOperator(t *testing.T) error {
-	t.Helper()
-	dep := &appsv1.Deployment{}
-	ns := types.NamespacedName{Namespace: openshiftOperatorsNamespace, Name: openshiftIstioOperatorDeploymentName}
-
-	// Get the Istio operator deployment.
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, ns, dep); err != nil {
-			t.Logf("failed to get deployment %v, retrying...", ns)
-			return false, nil
-		}
-		return true, nil
-	})
-	if err != nil {
-		return fmt.Errorf("error finding deployment %v: %v", ns, err)
-	}
-
-	// Get the istio-operator pod.
-	podlist, err := getPods(t, kclient, dep)
-	if err != nil {
-		return fmt.Errorf("error finding pod for deployment %v: %v", ns, err)
-	}
-	if len(podlist.Items) > 1 {
-		return fmt.Errorf("too many pods for deployment %v: %d", ns, len(podlist.Items))
-	}
-	pod := podlist.Items[0]
-	if pod.Status.Phase != corev1.PodRunning {
-		return fmt.Errorf("OSSM operator failure: pod %s is not running, it is %v", pod.Name, pod.Status.Phase)
-	}
-
-	t.Logf("found OSSM operator pod %s/%s to be %s", pod.Namespace, pod.Name, pod.Status.Phase)
-	return nil
-}
-
 // assertIstiodControlPlane checks if the OSSM Istiod control plane gets successfully installed
 // and returns an error if not.
 func assertIstiodControlPlane(t *testing.T) error {
@@ -1321,10 +1185,9 @@ func assertGatewayClassSuccessful(t *testing.T, name string) (*gatewayapiv1.Gate
 	recordedConditionMsg := "not found"
 
 	// Wait up to 5 minutes for the gateway class to be Accepted.
-	// The GatewayClass is accepted by Istiod, which requires the full
-	// OSSM installation pipeline to complete first: Subscription creation,
-	// OSSM operator installation, Istio CR creation, and Istiod deployment.
-	// This chain can take several minutes, especially on slower platforms.
+	// The GatewayClass is accepted by Istiod, which requires the operator to
+	// install Istio through the Sail Library and Istiod to be deployed first.
+	// This can take several minutes, especially on slower platforms.
 	err := wait.PollUntilContextTimeout(context.Background(), 2*time.Second, 5*time.Minute, false, func(ctx context.Context) (bool, error) {
 		if err := kclient.Get(ctx, nsName, gwc); err != nil {
 			t.Logf("Failed to get gatewayclass %s: %v; retrying...", name, err)
@@ -2152,123 +2015,6 @@ func getHTTPResponse(client *http.Client, name string) (int, http.Header, string
 	}
 
 	return response.StatusCode, response.Header, string(body), nil
-}
-
-// assertCatalogSource checks if the CatalogSource of the given name exists,
-// and returns an error if not.
-func assertCatalogSource(t *testing.T, namespace, csName string) error {
-	t.Helper()
-	catalogSource := &operatorsv1alpha1.CatalogSource{}
-	nsName := types.NamespacedName{Namespace: namespace, Name: csName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, catalogSource); err != nil {
-			t.Logf("Failed to get CatalogSource %s: %v.  Retrying...", csName, err)
-			return false, nil
-		}
-		if catalogSource.Status.GRPCConnectionState != nil && catalogSource.Status.GRPCConnectionState.LastObservedState == "READY" {
-			t.Logf("Found CatalogSource %s with last observed state: %s", catalogSource.Name, catalogSource.Status.GRPCConnectionState.LastObservedState)
-			return true, nil
-		}
-		t.Logf("Found CatalogSource %s but could not determine last observed state.  Retrying...", catalogSource.Name)
-		return false, nil
-	})
-	return err
-}
-
-// assertIstio checks if the Istio exists in a ready state,
-// and returns an error if not.
-func assertIstio(t *testing.T) error {
-	t.Helper()
-	istio := &sailv1.Istio{}
-	nsName := types.NamespacedName{Namespace: operatorcontroller.DefaultOperandNamespace, Name: openshiftIstioName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 3*time.Minute, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, istio); err != nil {
-			t.Logf("Failed to get Istio %s/%s: %v.  Retrying...", nsName.Namespace, nsName.Name, err)
-			return false, nil
-		}
-		if istio.Status.GetCondition(sailv1.IstioConditionReady).Status == metav1.ConditionTrue {
-			t.Logf("Found Istio %s/%s, and it reports ready", istio.Namespace, istio.Name)
-			return true, nil
-		}
-		t.Logf("Found Istio %s/%s, but it isn't ready.  Retrying...", istio.Namespace, istio.Name)
-		return false, nil
-	})
-	return err
-}
-
-// assertNoIstio verifies that no Istio CR exists
-// and returns an error if one is found.
-func assertNoIstio(t *testing.T) error {
-	t.Helper()
-	istio := &sailv1.Istio{}
-	nsName := types.NamespacedName{Namespace: operatorcontroller.DefaultOperandNamespace, Name: openshiftIstioName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, istio); err != nil {
-			if kerrors.IsNotFound(err) {
-				t.Logf("Verified that Istio %s/%s does not exist (as expected)", nsName.Namespace, nsName.Name)
-				return true, nil
-			}
-			if meta.IsNoMatchError(err) {
-				t.Logf("Verified that Istio CRD does not exist (Sail Library mode)")
-				return true, nil
-			}
-			t.Logf("Got unexpected error when checking for Istio %s/%s: %v.  Retrying...", nsName.Namespace, nsName.Name, err)
-			return false, nil
-		}
-		t.Logf("Found Istio %s/%s, but it should not exist", istio.Namespace, istio.Name)
-		return false, fmt.Errorf("Istio %s/%s should not exist in Sail Library mode", istio.Namespace, istio.Name)
-	})
-	return err
-}
-
-// deleteExistingIstio deletes if the Istio exists and returns an error if not.
-func deleteExistingIstio(t *testing.T) error {
-	t.Helper()
-	existingIstio := &sailv1.Istio{}
-	newIstio := &sailv1.Istio{}
-	nsName := types.NamespacedName{Namespace: operatorcontroller.DefaultOperandNamespace, Name: openshiftIstioName}
-
-	err := wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 30*time.Second, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, existingIstio); err != nil {
-			t.Logf("Failed to get Istio %s: %v", nsName.Name, err)
-			return false, nil
-		}
-		return true, nil
-	})
-	if err != nil {
-		return fmt.Errorf("timed out getting Istio %s: %w", nsName.Name, err)
-	}
-	t.Logf("Deleting Istio %s...", existingIstio.Name)
-	err = kclient.Delete(context.Background(), existingIstio)
-	if err != nil {
-		t.Errorf("Failed to delete Istio %s: %v", nsName.Name, err)
-		return err
-	}
-	err = wait.PollUntilContextTimeout(context.Background(), 1*time.Second, 1*time.Minute, false, func(ctx context.Context) (bool, error) {
-		if err := kclient.Get(ctx, nsName, newIstio); err != nil {
-			if kerrors.IsNotFound(err) {
-				return true, nil
-			}
-			t.Logf("Got unexpected error when trying to get Istio %s after deletion: %v", nsName.Name, err)
-			return false, nil
-		}
-		// Compare the UID to determine whether it is the same object
-		// or whether it is a new one with the same name.
-		if newIstio.UID != existingIstio.UID {
-			t.Logf("Istio %s has been recreated (old UID: %v, new UID: %v)", nsName.Name, existingIstio.UID, newIstio.UID)
-			return true, nil
-		}
-		t.Logf("Istio %s still exists (UID: %v)", nsName.Name, existingIstio.UID)
-		return false, nil
-	})
-	if err != nil {
-		return fmt.Errorf("Timed out waiting for Istio %s to be deleted: %v", nsName.Name, err)
-	}
-	t.Logf("Deleted Istio %s", nsName.Name)
-	return nil
 }
 
 // assertGatewayClassFinalizer verifies that the GatewayClass has the expected

@@ -23,9 +23,9 @@ const (
 	GlobalUserSpecifiedConfigNamespace = "openshift-config"
 
 	// IngressOperatorOwnedAnnotation is the key for the annotation that
-	// indicates that the ingress operator owns the annotated resource.
-	// Note that this annotation is currently only intended to be added to
-	// subscriptions, and only when creating a new subscription.
+	// indicates that the ingress operator owns the annotated resource.  It
+	// labels the Istio CRDs that the operator manages and identifies OSSM
+	// subscriptions that an earlier OLM-based installation created.
 	IngressOperatorOwnedAnnotation = "ingress.operator.openshift.io/owned"
 
 	// ControllerDeploymentLabel identifies a deployment as an ingress controller
@@ -78,8 +78,8 @@ const (
 	GatewayClassDefaultsLabel = "gateway.istio.io/defaults-for-class"
 
 	// OpenShiftGatewayCARootCertName is the name of the configmap with the
-	// CA bundle that Istio creates for the Istio CR that this operator
-	// creates.
+	// CA bundle that Istio creates for the Istio installation that this
+	// operator manages.
 	OpenShiftGatewayCARootCertName = "openshift-gw-ca-root-cert"
 
 	// IstioRevLabelKey is the key for the gateway label that Istio checks
@@ -99,7 +99,7 @@ const (
 	ManagedByIstioLabelKey = "gateway.istio.io/managed"
 
 	// ServiceMeshOperatorSubscriptionPackage represents the name of the package
-	// on a OLM subscription that installs OSSM
+	// on an OLM subscription that installs OSSM.
 	ServiceMeshOperatorSubscriptionPackage = "servicemeshoperator3"
 )
 
@@ -344,21 +344,13 @@ func IngressClassName(ingressControllerName string) types.NamespacedName {
 	return types.NamespacedName{Name: "openshift-" + ingressControllerName}
 }
 
-// IstioName returns the namespaced name for the Istio CR that the ingress
-// operator creates when Gateway API is enabled.
+// IstioName returns the name that identifies the Istio installation that the
+// ingress operator manages when Gateway API is enabled.  It is used as the
+// Istio revision name.
 func IstioName(operandNamespace string) types.NamespacedName {
 	return types.NamespacedName{
 		Namespace: "", // The Istio CR is cluster-scoped.
 		Name:      "openshift-gateway",
-	}
-}
-
-// ServiceMeshOperatorSubscriptionName returns the namespaced name for a
-// Subscription CR to install the OpenShift Service Mesh Operator.
-func ServiceMeshOperatorSubscriptionName() types.NamespacedName {
-	return types.NamespacedName{
-		Namespace: OpenshiftOperatorNamespace,
-		Name:      "servicemeshoperator3",
 	}
 }
 

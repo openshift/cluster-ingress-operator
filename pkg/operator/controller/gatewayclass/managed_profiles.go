@@ -187,7 +187,7 @@ func (r *reconciler) syncManagedProfileStatus(ctx context.Context, name string, 
 		message = fmt.Sprintf("ConfigMap %s is absent or is not associated with GatewayClass %s.", defaultsName, name)
 	}
 
-	return updateManagedProfileStatus(ctx, r.client, name, status, reason, message, new(r.sailInstaller.Status()))
+	return updateManagedProfileStatus(ctx, r.client, name, status, reason, message, new(r.istioInstaller.Status()))
 }
 
 // updateManagedProfileStatus reconciles openshift.io/Configured and optional installation conditions without replacing other controllers' updates.
@@ -260,7 +260,7 @@ func managedProfileChanged(current, expected *gatewayapiv1.GatewayClass) (bool, 
 	if cmp.Equal(current.Labels[operatorcontroller.ManagedGatewayClassProfileLabel],
 		expected.Labels[operatorcontroller.ManagedGatewayClassProfileLabel]) &&
 		cmp.Equal(current.Spec.Description, expected.Spec.Description) &&
-		!controllerutil.ContainsFinalizer(current, sailLibraryFinalizer) {
+		!controllerutil.ContainsFinalizer(current, gatewayClassFinalizer) {
 		return false, nil
 	}
 
@@ -274,7 +274,7 @@ func managedProfileChanged(current, expected *gatewayapiv1.GatewayClass) (bool, 
 	// A GatewayClass adopted from before managed profiles existed may still carry the
 	// Sail lifecycle finalizer. Profiles neither install nor uninstall Sail, so
 	// that finalizer must not keep the GatewayClass from being deleted.
-	controllerutil.RemoveFinalizer(updated, sailLibraryFinalizer)
+	controllerutil.RemoveFinalizer(updated, gatewayClassFinalizer)
 	return true, updated
 }
 
@@ -287,9 +287,9 @@ func (r *reconciler) deleteManagedProfile(ctx context.Context, current *gatewaya
 
 	// Update paths remove the legacy Sail finalizer through managedProfileChanged;
 	// deletion does not reach them, so remove it here as well.
-	if controllerutil.ContainsFinalizer(current, sailLibraryFinalizer) {
+	if controllerutil.ContainsFinalizer(current, gatewayClassFinalizer) {
 		updated := current.DeepCopy()
-		controllerutil.RemoveFinalizer(updated, sailLibraryFinalizer)
+		controllerutil.RemoveFinalizer(updated, gatewayClassFinalizer)
 		if err := r.client.Update(ctx, updated); err != nil {
 			return fmt.Errorf("failed to remove Sail finalizer from managed GatewayClass profile %q: %w", current.Name, err)
 		}

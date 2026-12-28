@@ -145,7 +145,7 @@ UNSUPPORTED_FEATURES=(
     HTTPRouteRetryConnectionError
     # The OpenShift Gateway API implementation does not support UDPRoute; the
     # operator configures Istio to ignore udproutes (see PILOT_IGNORE_RESOURCES
-    # in pkg/operator/controller/gatewayclass/istio_olm.go).
+    # in pkg/operator/controller/gatewayclass/istio.go).
     UDPRoute
     # OpenShift does not run the mesh conformance profiles.
     Mesh

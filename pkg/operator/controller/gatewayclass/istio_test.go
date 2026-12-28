@@ -41,9 +41,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// fakeSailInstaller implements the Istio methods for installation
+// fakeIstioInstaller implements the Istio methods for installation
 // We care for now just about Apply, Uninstall and Status for the reconciliation tests
-type fakeSailInstaller struct {
+type fakeIstioInstaller struct {
 	notifyCh        chan struct{}
 	internalOpts    install.Options
 	status          install.Status
@@ -51,23 +51,23 @@ type fakeSailInstaller struct {
 	uninstallError  error
 
 	// applyStarted, when non-nil, receives a signal as soon as Apply is
-	// invoked (after sailLifecycleMu has been acquired by the caller).
+	// invoked (after istioLifecycleMu has been acquired by the caller).
 	// applyRelease, when non-nil, blocks Apply until it is closed. Together
 	// they let a test hold an Apply in flight inside the critical section to
-	// exercise sailLifecycleMu serialization against a concurrent Uninstall.
+	// exercise istioLifecycleMu serialization against a concurrent Uninstall.
 	applyStarted chan struct{}
 	applyRelease chan struct{}
 }
 
 // Test if implementation adheres the interface
-var _ SailLibraryInstaller = &fakeSailInstaller{}
+var _ IstioInstaller = &fakeIstioInstaller{}
 
-func (i *fakeSailInstaller) Start(ctx context.Context) (<-chan struct{}, error) {
+func (i *fakeIstioInstaller) Start(ctx context.Context) (<-chan struct{}, error) {
 	i.notifyCh = make(chan struct{})
 	return i.notifyCh, nil
 }
 
-func (i *fakeSailInstaller) Apply(opts install.Options) error {
+func (i *fakeIstioInstaller) Apply(opts install.Options) error {
 	if i.applyStarted != nil {
 		i.applyStarted <- struct{}{}
 	}
@@ -83,16 +83,16 @@ func (i *fakeSailInstaller) Apply(opts install.Options) error {
 	return nil
 }
 
-func (i *fakeSailInstaller) Uninstall(ctx context.Context, namespace, revision string) error {
+func (i *fakeIstioInstaller) Uninstall(ctx context.Context, namespace, revision string) error {
 	i.uninstallCalled = true
 	return i.uninstallError
 }
 
-func (i *fakeSailInstaller) Status() install.Status {
+func (i *fakeIstioInstaller) Status() install.Status {
 	return i.status
 }
 
-func (i *fakeSailInstaller) Enqueue() {}
+func (i *fakeIstioInstaller) Enqueue() {}
 
 // updateGatewayClassStatusBeforeFirstPatchWriter simulates another controller
 // updating an externally-owned GatewayClass condition between the live read
@@ -134,19 +134,19 @@ func (c *statusWriterClient) Status() client.StatusWriter {
 	return c.statusWriter
 }
 
-// TestEnsureIstio_UninstallSail_ConcurrentSafety is a regression test for
+// TestEnsureIstio_UninstallIstio_ConcurrentSafety is a regression test for
 // a race between ensureIstio's Apply() call (driven by the gatewayclass
-// controller's own watches) and UninstallSail's Uninstall() call (driven
+// controller's own watches) and UninstallIstio's Uninstall() call (driven
 // by the gatewayapi controller when transitioning to Unmanaged). These
 // run on independent goroutines with no synchronization other than
-// sailLifecycleMu.
+// istioLifecycleMu.
 //
 // With AllowDependents()==false (steady-state Unmanaged), ensureIstio
 // must never call Apply(), no matter how it interleaves with concurrent
-// UninstallSail calls. fakeSailInstaller has no internal synchronization
-// of its own, so if sailLifecycleMu were missing or incorrectly scoped,
+// UninstallIstio calls. fakeIstioInstaller has no internal synchronization
+// of its own, so if istioLifecycleMu were missing or incorrectly scoped,
 // concurrent access to its fields would also be caught by `go test -race`.
-func TestEnsureIstio_UninstallSail_ConcurrentSafety(t *testing.T) {
+func TestEnsureIstio_UninstallIstio_ConcurrentSafety(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, configv1.Install(scheme))
 	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
@@ -161,18 +161,18 @@ func TestEnsureIstio_UninstallSail_ConcurrentSafety(t *testing.T) {
 	informer := informertest.FakeInformers{Scheme: scheme}
 	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
 
-	installer := &fakeSailInstaller{}
+	installer := &fakeIstioInstaller{}
 	modeAccessor := operatorcontroller.NewGatewayAPIModeAccessor(true)
 	// managed=false => AllowDependents() is false, simulating
 	// steady-state Unmanaged.
 	modeAccessor.Update(operatorv1.GatewayAPIManagementModeUnmanaged, false, true, true)
 
 	r := &reconciler{
-		client:        fakeClient,
-		cache:         fakeCache,
-		sailInstaller: installer,
-		modeAccessor:  modeAccessor,
-		config:        Config{OperandNamespace: "test-ns"},
+		client:         fakeClient,
+		cache:          fakeCache,
+		istioInstaller: installer,
+		modeAccessor:   modeAccessor,
+		config:         Config{OperandNamespace: "test-ns"},
 	}
 
 	const iterations = 100
@@ -188,7 +188,7 @@ func TestEnsureIstio_UninstallSail_ConcurrentSafety(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			if err := r.UninstallSail(context.Background()); err != nil {
+			if err := r.UninstallIstio(context.Background()); err != nil {
 				errs <- err
 			}
 		}()
@@ -197,26 +197,26 @@ func TestEnsureIstio_UninstallSail_ConcurrentSafety(t *testing.T) {
 	close(errs)
 
 	for err := range errs {
-		assert.NoError(t, err, "ensureIstio/UninstallSail must not error in this fixture")
+		assert.NoError(t, err, "ensureIstio/UninstallIstio must not error in this fixture")
 	}
 	assert.False(t, installer.status.Installed,
 		"Apply must never install while AllowDependents is false, even under concurrent access")
-	assert.True(t, installer.uninstallCalled, "UninstallSail should have been called")
+	assert.True(t, installer.uninstallCalled, "UninstallIstio should have been called")
 }
 
-// TestUninstallSail_WaitsForInFlightApply is a deterministic regression
-// test for the sailLifecycleMu serialization between ensureIstio's Apply()
-// (driven by the gatewayclass controller) and UninstallSail's Uninstall()
+// TestUninstallIstio_WaitsForInFlightApply is a deterministic regression
+// test for the istioLifecycleMu serialization between ensureIstio's Apply()
+// (driven by the gatewayclass controller) and UninstallIstio's Uninstall()
 // (driven by the gatewayapi controller when transitioning to Unmanaged).
 //
 // It starts in Managed mode so AllowDependents()==true, lets ensureIstio
 // enter its critical section and block inside Apply while still holding
-// sailLifecycleMu, transitions the mode to Unmanaged, then invokes
-// UninstallSail. UninstallSail must block until the in-flight Apply
+// istioLifecycleMu, transitions the mode to Unmanaged, then invokes
+// UninstallIstio. UninstallIstio must block until the in-flight Apply
 // releases the lock: this proves an Apply that already passed the
 // AllowDependents check cannot land after Uninstall completes, and that
 // Uninstall waits for it rather than running concurrently.
-func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
+func TestUninstallIstio_WaitsForInFlightApply(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, configv1.Install(scheme))
 	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
@@ -233,7 +233,7 @@ func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
 
 	applyStarted := make(chan struct{})
 	applyRelease := make(chan struct{})
-	installer := &fakeSailInstaller{
+	installer := &fakeIstioInstaller{
 		applyStarted: applyStarted,
 		applyRelease: applyRelease,
 	}
@@ -244,11 +244,11 @@ func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
 	modeAccessor.Update(operatorv1.GatewayAPIManagementModeManaged, true, true, true)
 
 	r := &reconciler{
-		client:        fakeClient,
-		cache:         fakeCache,
-		sailInstaller: installer,
-		modeAccessor:  modeAccessor,
-		config:        Config{OperandNamespace: "test-ns"},
+		client:         fakeClient,
+		cache:          fakeCache,
+		istioInstaller: installer,
+		modeAccessor:   modeAccessor,
+		config:         Config{OperandNamespace: "test-ns"},
 	}
 
 	ensureDone := make(chan error, 1)
@@ -257,7 +257,7 @@ func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
 	}()
 
 	// Wait until Apply is in flight; at this point ensureIstio holds
-	// sailLifecycleMu.
+	// istioLifecycleMu.
 	select {
 	case <-applyStarted:
 	case <-time.After(5 * time.Second):
@@ -270,15 +270,15 @@ func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
 
 	uninstallDone := make(chan error, 1)
 	go func() {
-		uninstallDone <- r.UninstallSail(context.Background())
+		uninstallDone <- r.UninstallIstio(context.Background())
 	}()
 
-	// UninstallSail must block on sailLifecycleMu while Apply holds it: it
+	// UninstallIstio must block on istioLifecycleMu while Apply holds it: it
 	// must not complete during this window. (We rely on the channel not
 	// firing rather than reading installer fields, to stay race-free.)
 	select {
 	case <-uninstallDone:
-		t.Fatal("UninstallSail returned while Apply still held sailLifecycleMu")
+		t.Fatal("UninstallIstio returned while Apply still held istioLifecycleMu")
 	case <-time.After(100 * time.Millisecond):
 	}
 
@@ -286,23 +286,23 @@ func TestUninstallSail_WaitsForInFlightApply(t *testing.T) {
 	close(applyRelease)
 	require.NoError(t, <-ensureDone)
 
-	// UninstallSail can now acquire the lock and complete.
+	// UninstallIstio can now acquire the lock and complete.
 	select {
 	case err := <-uninstallDone:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("UninstallSail did not complete after Apply released the lock")
+		t.Fatal("UninstallIstio did not complete after Apply released the lock")
 	}
 	assert.True(t, installer.uninstallCalled,
-		"Uninstall must run once the in-flight Apply releases sailLifecycleMu")
+		"Uninstall must run once the in-flight Apply releases istioLifecycleMu")
 }
 
-// TestUninstallSail_MarksControllerUninstalled verifies that after the Istio
-// control plane is torn down (transition to Unmanaged mode), UninstallSail
+// TestUninstallIstio_MarksControllerUninstalled verifies that after the Istio
+// control plane is torn down (transition to Unmanaged mode), UninstallIstio
 // flips the CIO-managed GatewayClass's ControllerInstalled condition to False
 // with reason Unmanaged, so the status no longer reports a stale
 // "installed" control plane.
-func TestUninstallSail_MarksControllerUninstalled(t *testing.T) {
+func TestUninstallIstio_MarksControllerUninstalled(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, configv1.Install(scheme))
 	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
@@ -348,14 +348,14 @@ func TestUninstallSail_MarksControllerUninstalled(t *testing.T) {
 	fakeCache := &testutil.FakeCache{Informers: &informer, Reader: fakeClient}
 
 	r := &reconciler{
-		client:        fakeClient,
-		cache:         fakeCache,
-		sailInstaller: &fakeSailInstaller{},
-		modeAccessor:  operatorcontroller.NewGatewayAPIModeAccessor(true),
-		config:        Config{OperandNamespace: "test-ns"},
+		client:         fakeClient,
+		cache:          fakeCache,
+		istioInstaller: &fakeIstioInstaller{},
+		modeAccessor:   operatorcontroller.NewGatewayAPIModeAccessor(true),
+		config:         Config{OperandNamespace: "test-ns"},
 	}
 
-	require.NoError(t, r.UninstallSail(context.Background()))
+	require.NoError(t, r.UninstallIstio(context.Background()))
 
 	got := &gatewayapiv1.GatewayClass{}
 	require.NoError(t, fakeClient.Get(context.Background(), types.NamespacedName{Name: "openshift-default"}, got))
