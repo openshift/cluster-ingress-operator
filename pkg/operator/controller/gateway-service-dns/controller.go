@@ -72,13 +72,15 @@ func NewUnmanaged(mgr manager.Manager, config Config, modeAccessor *operatorcont
 			old := e.ObjectOld.(*gatewayapiv1.Gateway)
 			new := e.ObjectNew.(*gatewayapiv1.Gateway)
 			// A DNSRecord CR needs to be updated if the
-			// hostname or the Gateway's gatewayClassName has
-			// changed (a listener's port and protocol have no
-			// bearing on the DNS record).
+			// hostname, the Gateway's gatewayClassName, or the
+			// annotation that overrides the DNS management
+			// policy has changed (a listener's port and protocol
+			// have no bearing on the DNS record).
 			changed := old.Spec.GatewayClassName != new.Spec.GatewayClassName ||
-				gatewayListenersHostnamesChanged(old.Spec.Listeners, new.Spec.Listeners)
+				gatewayListenersHostnamesChanged(old.Spec.Listeners, new.Spec.Listeners) ||
+				old.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] != new.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation]
 			if changed {
-				log.Info("Gateway listener hostnames or gatewayClassName changed", "gateway", new.Name)
+				log.Info("Gateway listener hostnames, gatewayClassName, or DNS management policy annotation changed", "gateway", new.Name)
 			}
 			return changed
 		},
@@ -271,14 +273,69 @@ func (r *reconciler) ensureDNSRecordsForGateway(ctx context.Context, gateway *ga
 	var errs []error
 	for _, domain := range domains {
 		name := operatorcontroller.GatewayDNSRecordName(gateway, domain)
-		dnsPolicy := iov1.UnmanagedDNS
-		if dnsrecord.ManageDNSForDomain(domain, infraConfig.Status.PlatformStatus, dnsConfig) {
-			dnsPolicy = iov1.ManagedDNS
+		dnsPolicy := dnsPolicyForGatewayDomain(gateway, domain, infraConfig, dnsConfig)
+
+		// A domain that is Unmanaged only because the annotation forces it
+		// (i.e. it would otherwise be Managed) may already have a DNSRecord
+		// published to a zone from before the annotation was set. Simply
+		// updating the DNSRecord's DNSManagementPolicy to Unmanaged does not
+		// retract any records that are already published to a zone -- only
+		// deleting the DNSRecord does that, since deletion runs the DNS
+		// provider's cleanup logic. So instead of calling EnsureDNSRecord
+		// (which would leave a stale, never-cleaned-up DNSRecord behind),
+		// delete any existing DNSRecord for the domain and skip creating a
+		// new one.
+		//
+		// This does not apply to a domain that is Unmanaged because it's
+		// out-of-cluster: such a domain is never published to any zone, so
+		// its DNSRecord (if any) is safe to leave as-is, matching the
+		// pre-existing behavior for out-of-cluster domains.
+		if dnsPolicy == iov1.UnmanagedDNS && dnsrecord.ManageDNSForDomain(domain, infraConfig.Status.PlatformStatus, dnsConfig) {
+			if haveWC, _, err := dnsrecord.CurrentDNSRecord(r.client, name); err != nil {
+				errs = append(errs, err)
+			} else if haveWC {
+				if err := dnsrecord.DeleteDNSRecord(r.client, name); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			continue
 		}
 		_, _, err := dnsrecord.EnsureDNSRecord(r.client, name, labels, ownerRef, domain, dnsPolicy, service, infraConfig.Status.PlatformStatus)
 		errs = append(errs, err)
 	}
 	return errs
+}
+
+// dnsPolicyForGatewayDomain determines the DNSManagementPolicy to apply to
+// the DNSRecord for the given gateway listener domain.
+//
+// By default, this is Managed whenever dnsrecord.ManageDNSForDomain reports
+// that the domain is a subdomain of the cluster's base domain, and Unmanaged
+// otherwise -- this is the pre-existing, automatic behavior and cannot be
+// overridden to be more permissive.
+//
+// However, an operator or cluster admin can force the policy to Unmanaged
+// (even for a domain that would otherwise be Managed) by setting
+// operatorcontroller.GatewayDNSManagementPolicyAnnotation to "Unmanaged" on
+// the gateway. This mirrors how an IngressController with an Internal scope
+// sets spec.endpointPublishingStrategy.loadBalancer.dnsManagementPolicy to
+// "Unmanaged" (see the "router-internal" IngressController pattern): the
+// operator then creates no DNSRecord at all for the affected hostname, and
+// publishing that hostname into any zone (typically only the private zone)
+// becomes the responsibility of a separately-configured ExternalDNS CR.
+//
+// Setting the annotation to "Managed" is accepted but has no effect beyond
+// the default behavior, since a domain that fails ManageDNSForDomain is not
+// one that the platform can safely publish (it is not resolvable via the
+// zones defined on dns.config.openshift.io/cluster).
+func dnsPolicyForGatewayDomain(gateway *gatewayapiv1.Gateway, domain string, infraConfig *configv1.Infrastructure, dnsConfig *configv1.DNS) iov1.DNSManagementPolicy {
+	if !dnsrecord.ManageDNSForDomain(domain, infraConfig.Status.PlatformStatus, dnsConfig) {
+		return iov1.UnmanagedDNS
+	}
+	if gateway.Annotations[operatorcontroller.GatewayDNSManagementPolicyAnnotation] == string(operatorv1.UnmanagedLoadBalancerDNS) {
+		return iov1.UnmanagedDNS
+	}
+	return iov1.ManagedDNS
 }
 
 // deleteStaleDNSRecordsForGateway deletes any DNSRecord CRs that are associated
