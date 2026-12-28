@@ -78,9 +78,18 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(testutil.WaitForGatewayClassCondition(ctx, dc, className, "Accepted", "True", 5*time.Minute)).To(o.Succeed(), "GatewayClass %s was never accepted", className)
 
 		g.By("3. Create a Gateway as admin in the openshift-ingress namespace")
-		o.Expect(testutil.CreateGateway(ctx, dc, gateway, testutil.IngressNamespace, className, gatewayHost)).To(o.Succeed(), "failed to create Gateway %s/%s", testutil.IngressNamespace, gateway)
+		// Reference a parameters ConfigMap so the generated Deployment's pod
+		// template is annotated as an OpenShift management workload from initial
+		// creation. The ConfigMap must exist before the Gateway, or the
+		// provisioner rejects the parametersRef. Create it first and remove it
+		// after the Gateway (defers run last-in-first-out).
+		paramsCM := gateway + "-mgmt-params"
+		o.Expect(testutil.CreateGatewayManagementWorkloadParams(ctx, kc, testutil.IngressNamespace, paramsCM)).To(o.Succeed(), "failed to create gateway parameters ConfigMap %s/%s", testutil.IngressNamespace, paramsCM)
+		defer testutil.CleanupConfigMap(ctx, kc, testutil.IngressNamespace, paramsCM, g.GinkgoWriter)
+		o.Expect(testutil.CreateGatewayWithParametersRef(ctx, dc, gateway, testutil.IngressNamespace, className, gatewayHost, paramsCM)).To(o.Succeed(), "failed to create Gateway %s/%s", testutil.IngressNamespace, gateway)
 		defer testutil.DeleteGateway(ctx, dc, testutil.IngressNamespace, gateway)
 		o.Expect(testutil.WaitForGatewayCondition(ctx, dc, testutil.IngressNamespace, gateway, "Programmed", "True", 2*time.Minute)).To(o.Succeed(), "Gateway %s/%s was never programmed", testutil.IngressNamespace, gateway)
+		testutil.ExpectGatewayDeploymentManagementWorkload(ctx, kc, testutil.IngressNamespace, gateway, className)
 
 		g.By("4. An unprivileged user cannot create a Gateway in openshift-ingress")
 		_, err = testutil.CreateGatewayWithClient(ctx, userClient, "user-gateway-ingress", testutil.IngressNamespace, className, "*.user."+baseDomain)
@@ -136,9 +145,17 @@ var _ = g.Describe("[sig-network-edge][OTP][Level0][Feature:Router] Network_Edge
 		o.Expect(testutil.WaitForGatewayClassCondition(ctx, dc, className, "Accepted", "True", 5*time.Minute)).To(o.Succeed(), "GatewayClass %s was never accepted", className)
 
 		g.By("2. Create a Gateway under the OpenShift GatewayClass")
-		o.Expect(testutil.CreateGateway(ctx, dc, gateway, testutil.IngressNamespace, className, "*.gwapi."+baseDomain)).To(o.Succeed(), "failed to create Gateway %s/%s", testutil.IngressNamespace, gateway)
+		// Reference a parameters ConfigMap so the generated Deployment's pod
+		// template is annotated as an OpenShift management workload from initial
+		// creation. Create the ConfigMap before the Gateway, and remove it after
+		// the Gateway (defers run last-in-first-out).
+		paramsCM := gateway + "-mgmt-params"
+		o.Expect(testutil.CreateGatewayManagementWorkloadParams(ctx, kc, testutil.IngressNamespace, paramsCM)).To(o.Succeed(), "failed to create gateway parameters ConfigMap %s/%s", testutil.IngressNamespace, paramsCM)
+		defer testutil.CleanupConfigMap(ctx, kc, testutil.IngressNamespace, paramsCM, g.GinkgoWriter)
+		o.Expect(testutil.CreateGatewayWithParametersRef(ctx, dc, gateway, testutil.IngressNamespace, className, "*.gwapi."+baseDomain, paramsCM)).To(o.Succeed(), "failed to create Gateway %s/%s", testutil.IngressNamespace, gateway)
 		defer testutil.DeleteGateway(ctx, dc, testutil.IngressNamespace, gateway)
 		o.Expect(testutil.WaitForGatewayCondition(ctx, dc, testutil.IngressNamespace, gateway, "Programmed", "True", 2*time.Minute)).To(o.Succeed(), "Gateway %s/%s was never programmed", testutil.IngressNamespace, gateway)
+		testutil.ExpectGatewayDeploymentManagementWorkload(ctx, kc, testutil.IngressNamespace, gateway, className)
 
 		g.By("3. Find a ready Prometheus pod and prepare the usage metric query")
 		token, err := kc.CoreV1().ServiceAccounts("openshift-monitoring").CreateToken(ctx, "prometheus-k8s", &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
