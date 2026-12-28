@@ -14,19 +14,12 @@ import (
 	"k8s.io/apiserver/pkg/storage/names"
 
 	configv1 "github.com/openshift/api/config/v1"
-	"github.com/openshift/api/features"
 	operatorv1 "github.com/openshift/api/operator/v1"
 
 	"github.com/openshift/cluster-ingress-operator/pkg/operator/controller"
 )
 
 func TestMultiHAProxyUpgradeableCondition(t *testing.T) {
-	enabled, err := isFeatureGateEnabled(features.FeatureGateIngressControllerMultipleHAProxyVersions)
-	require.NoError(t, err)
-	if !enabled {
-		t.Skip("Skipping TestMultiHAProxyUpgradeableCondition as FeatureGateIngressControllerMultipleHAProxyVersions is disabled")
-	}
-
 	ctx := context.Background()
 	getHAProxyImage := func(t *testing.T, ic *operatorv1.IngressController) string {
 		t.Helper()
@@ -41,7 +34,7 @@ func TestMultiHAProxyUpgradeableCondition(t *testing.T) {
 		t.Fatal("HAProxy init container not found")
 		return ""
 	}
-	err = waitForIngressControllerCondition(t, kclient, 5*time.Minute, defaultName, defaultAvailableConditions...)
+	err := waitForIngressControllerCondition(t, kclient, 5*time.Minute, defaultName, defaultAvailableConditions...)
 	require.NoError(t, err)
 	defaultIC, err := getIngressController(t, kclient, defaultName, time.Minute)
 	require.NoError(t, err)

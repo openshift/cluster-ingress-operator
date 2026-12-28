@@ -996,7 +996,6 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 	}
 
 	testCases := map[string]struct {
-		featureGateEnabled     bool
 		haproxyImages          map[operatorv1.HAProxyVersion]string
 		defaultVersionAnn      operatorv1.HAProxyVersion
 		defaultVersionCmdline  operatorv1.HAProxyVersion
@@ -1007,7 +1006,6 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 	}{
 		"should deploy default haproxy if unset": {
 			expectedHAProxyVersion: defaultHAProxyVersion,
-			featureGateEnabled:     true,
 			haproxyImages:          haproxyImages,
 			defaultVersionCmdline:  defaultHAProxyVersion,
 			desiredHAProxyVersion:  "",
@@ -1015,7 +1013,6 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 		},
 		"should override default version if using annotation": {
 			expectedHAProxyVersion: haproxyVersion28,
-			featureGateEnabled:     true,
 			haproxyImages:          haproxyImages,
 			defaultVersionAnn:      haproxyVersion28,
 			defaultVersionCmdline:  haproxyVersion32,
@@ -1024,21 +1021,18 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 		},
 		"should deploy default haproxy if unset and default is overridden": {
 			expectedHAProxyVersion: haproxyVersion28,
-			featureGateEnabled:     true,
 			haproxyImages:          haproxyImages,
 			defaultVersionCmdline:  haproxyVersion28,
 			desiredHAProxyVersion:  "",
 			expectedHAProxyImage:   haproxyImages[haproxyVersion28],
 		},
 		"should deploy router image if images map is not provided": {
-			featureGateEnabled:    true,
 			defaultVersionCmdline: haproxyVersion28,
 			desiredHAProxyVersion: "",
 			expectedHAProxyImage:  ingressControllerImage,
 		},
 		"should deploy haproxy 3.2": {
 			expectedHAProxyVersion: haproxyVersion32,
-			featureGateEnabled:     true,
 			haproxyImages:          haproxyImages,
 			defaultVersionCmdline:  defaultHAProxyVersion,
 			desiredHAProxyVersion:  haproxyVersion32,
@@ -1046,45 +1040,27 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 		},
 		"should deploy haproxy 2.8": {
 			expectedHAProxyVersion: haproxyVersion28,
-			featureGateEnabled:     true,
 			haproxyImages:          haproxyImages,
 			defaultVersionCmdline:  defaultHAProxyVersion,
 			desiredHAProxyVersion:  haproxyVersion28,
 			expectedHAProxyImage:   haproxyImages[haproxyVersion28],
 		},
 		"should fail when requested haproxy image is missing": {
-			featureGateEnabled:    true,
 			haproxyImages:         map[operatorv1.HAProxyVersion]string{defaultHAProxyVersion: haproxyImages[defaultHAProxyVersion]},
 			defaultVersionCmdline: defaultHAProxyVersion,
 			desiredHAProxyVersion: alternateHAProxyVersion,
 			expectedError:         fmt.Sprintf("haproxy image for version %q is not available for ingresscontroller %q; ensure the operator is configured with --haproxy-image for this version", alternateHAProxyVersion, "default"),
 		},
 		"should fail when default haproxy image is missing": {
-			featureGateEnabled:    true,
 			haproxyImages:         map[operatorv1.HAProxyVersion]string{alternateHAProxyVersion: haproxyImages[alternateHAProxyVersion]},
 			defaultVersionCmdline: defaultHAProxyVersion,
 			expectedError:         fmt.Sprintf("haproxy images map is missing the default version '%s': %v", defaultHAProxyVersion, map[operatorv1.HAProxyVersion]string{alternateHAProxyVersion: haproxyImages[alternateHAProxyVersion]}),
 		},
-		"should ignore requested haproxy version if feature gate is disabled": {
-			featureGateEnabled:    false,
-			haproxyImages:         haproxyImages,
-			defaultVersionCmdline: defaultHAProxyVersion,
-			desiredHAProxyVersion: alternateHAProxyVersion,
-			expectedHAProxyImage:  ingressControllerImage,
-		},
 		"should fail on invalid haproxy version": {
-			featureGateEnabled:    true,
 			haproxyImages:         haproxyImages,
 			defaultVersionCmdline: defaultHAProxyVersion,
 			desiredHAProxyVersion: "zz",
 			expectedError:         `haproxy image for version "zz" is not available for ingresscontroller "default"; ensure the operator is configured with --haproxy-image for this version`,
-		},
-		"should ignore configuration if feature gate is disabled": {
-			featureGateEnabled:    false,
-			haproxyImages:         haproxyImages,
-			defaultVersionCmdline: defaultHAProxyVersion,
-			desiredHAProxyVersion: "zz",
-			expectedHAProxyImage:  ingressControllerImage,
 		},
 	}
 
@@ -1101,10 +1077,9 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 			}
 
 			deploymentConfig := &Config{
-				IngressControllerImage:     ingressControllerImage,
-				HAProxyImages:              test.haproxyImages,
-				DefaultHAProxyVersion:      test.defaultVersionCmdline,
-				FeatureMultiHAProxyEnabled: test.featureGateEnabled,
+				IngressControllerImage: ingressControllerImage,
+				HAProxyImages:          test.haproxyImages,
+				DefaultHAProxyVersion:  test.defaultVersionCmdline,
 			}
 
 			deployment, err := desiredRouterDeployment(ic, deploymentConfig, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
@@ -2034,10 +2009,9 @@ func TestDesiredRouterDeploymentQAT(t *testing.T) {
 			ic.Spec.HAProxyVersion = tc.haproxyVersion
 
 			deploymentConfig := &Config{
-				IngressControllerImage:     ingressControllerImage,
-				HAProxyImages:              haproxyImages,
-				DefaultHAProxyVersion:      haproxyVersion34,
-				FeatureMultiHAProxyEnabled: true,
+				IngressControllerImage: ingressControllerImage,
+				HAProxyImages:          haproxyImages,
+				DefaultHAProxyVersion:  haproxyVersion34,
 			}
 
 			deployment, err := desiredRouterDeployment(ic, deploymentConfig, ingressConfig, infraConfig, apiConfig, networkConfig, nil, false, false, nil, clusterProxyConfig)

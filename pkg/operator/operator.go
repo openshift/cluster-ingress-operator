@@ -143,7 +143,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 	gatewayAPIWithoutOLMEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIWithoutOLM)
 	gatewayAPIManagementModeEnabled := featureGates.Enabled(features.FeatureGateGatewayAPIManagementMode)
 	ingressControllerDCMEnabled := featureGates.Enabled(features.FeatureGateIngressControllerDynamicConfigurationManager)
-	featureMultiHAProxyEnabled := featureGates.Enabled(features.FeatureGateIngressControllerMultipleHAProxyVersions)
 
 	cv, err := configClient.ConfigV1().ClusterVersions().Get(ctx, "version", metav1.GetOptions{})
 	if err != nil {
@@ -209,7 +208,6 @@ func New(config operatorconfig.Config, kubeConfig *rest.Config) (*Operator, erro
 		DefaultHAProxyVersion:       config.DefaultHAProxyVersion,
 		DeprecatedHAProxyVersion:    config.DeprecatedHAProxyVersion,
 		IngressControllerDCMEnabled: ingressControllerDCMEnabled,
-		FeatureMultiHAProxyEnabled:  featureMultiHAProxyEnabled,
 		ControlPlaneTopology:        infraConfig.Status.ControlPlaneTopology,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to create ingress controller: %v", err)

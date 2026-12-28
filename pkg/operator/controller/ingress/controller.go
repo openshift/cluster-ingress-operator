@@ -303,7 +303,6 @@ type Config struct {
 	DefaultHAProxyVersion       operatorv1.HAProxyVersion
 	DeprecatedHAProxyVersion    []string
 	IngressControllerDCMEnabled bool
-	FeatureMultiHAProxyEnabled  bool
 	// ControlPlaneTopology is used to register the Node watch only for
 	// external-control-plane clusters, where guest nodes may join after the
 	// ingress operator starts.
