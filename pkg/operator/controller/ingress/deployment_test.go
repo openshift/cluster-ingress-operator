@@ -1884,38 +1884,92 @@ func TestDesiredRouterDeploymentDynamicConfigManager(t *testing.T) {
 	}
 }
 
-func TestDesiredRouterDeploymentMutualTLSHeaderFilter(t *testing.T) {
+// TestDesiredRouterDeploymentBooleanUnsupportedConfigOverrides verifies boolean
+// fields of spec.unsupportedConfigOverrides that toggle router envvars. Every test
+// case checks all the envvars, ensuring that one override does not affect another.
+func TestDesiredRouterDeploymentBooleanUnsupportedConfigOverrides(t *testing.T) {
+	const (
+		mtlsHeaderFilter = "ROUTER_MUTUAL_TLS_HEADER_FILTER"
+		disableH2Upgrade = "ROUTER_DISABLE_H2_UPGRADE"
+	)
 	testCases := []struct {
 		name                       string
 		unsupportedConfigOverrides string
 		expectedEnv                []envData
 	}{
 		{
+			name:                       "empty",
+			unsupportedConfigOverrides: ``,
+			expectedEnv: []envData{
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
+			},
+		},
+		{
 			name:                       "not-set",
 			unsupportedConfigOverrides: `{}`,
 			expectedEnv: []envData{
-				{"ROUTER_MUTUAL_TLS_HEADER_FILTER", false, ""},
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
 			},
 		},
+		// mutualTLSHeaderFilter
 		{
-			name:                       "set-to-false",
+			name:                       "mutualTLSHeaderFilter-set-to-false",
 			unsupportedConfigOverrides: `{"mutualTLSHeaderFilter":"false"}`,
 			expectedEnv: []envData{
-				{"ROUTER_MUTUAL_TLS_HEADER_FILTER", true, "false"},
+				{mtlsHeaderFilter, true, "false"},
+				{disableH2Upgrade, false, ""},
 			},
 		},
 		{
-			name:                       "set-to-true",
+			name:                       "mutualTLSHeaderFilter-set-to-true",
 			unsupportedConfigOverrides: `{"mutualTLSHeaderFilter":"true"}`,
 			expectedEnv: []envData{
-				{"ROUTER_MUTUAL_TLS_HEADER_FILTER", false, ""},
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
 			},
 		},
 		{
-			name:                       "set-to-invalid-value",
+			name:                       "mutualTLSHeaderFilter-set-to-invalid-value",
 			unsupportedConfigOverrides: `{"mutualTLSHeaderFilter":"banana"}`,
 			expectedEnv: []envData{
-				{"ROUTER_MUTUAL_TLS_HEADER_FILTER", false, ""},
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
+			},
+		},
+		// disableH2Upgrade
+		{
+			name:                       "disableH2Upgrade-set-to-true",
+			unsupportedConfigOverrides: `{"disableH2Upgrade":"true"}`,
+			expectedEnv: []envData{
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, true, "true"},
+			},
+		},
+		{
+			name:                       "disableH2Upgrade-set-to-false",
+			unsupportedConfigOverrides: `{"disableH2Upgrade":"false"}`,
+			expectedEnv: []envData{
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
+			},
+		},
+		{
+			name:                       "disableH2Upgrade-set-to-invalid-value",
+			unsupportedConfigOverrides: `{"disableH2Upgrade":"banana"}`,
+			expectedEnv: []envData{
+				{mtlsHeaderFilter, false, ""},
+				{disableH2Upgrade, false, ""},
+			},
+		},
+		// combined
+		{
+			name:                       "all-set",
+			unsupportedConfigOverrides: `{"mutualTLSHeaderFilter":"false","disableH2Upgrade":"true"}`,
+			expectedEnv: []envData{
+				{mtlsHeaderFilter, true, "false"},
+				{disableH2Upgrade, true, "true"},
 			},
 		},
 	}

@@ -121,6 +121,7 @@ const (
 	RouterHTTPIgnoreProbes = "ROUTER_HTTP_IGNORE_PROBES"
 
 	RouterDisableHTTP2EnvName          = "ROUTER_DISABLE_HTTP2"
+	RouterDisableH2UpgradeEnvName      = "ROUTER_DISABLE_H2_UPGRADE"
 	RouterDefaultEnableHTTP2Annotation = "ingress.operator.openshift.io/default-enable-http2"
 
 	RouterHardStopAfterEnvName    = "ROUTER_HARD_STOP_AFTER"
@@ -611,6 +612,7 @@ func desiredRouterDeployment(ci *operatorv1.IngressController, config *Config, i
 		// https://gist.github.com/frobware/2b527ce3f040797909eff482a4776e0b
 		MaxDynamicServers     string `json:"maxDynamicServers"`
 		MutualTLSHeaderFilter string `json:"mutualTLSHeaderFilter"`
+		DisableH2Upgrade      string `json:"disableH2Upgrade"`
 		// hostnameTargetReferencePolicy defines the policy for the endpoint address validation. "AllowAll" skips
 		// the validation altogher. "DenyAll" denies any hostname configuration, only IPv4 or IPv6 address is accepted.
 		// The default behavior is "DenyAll" if the configuration is missing.
@@ -710,6 +712,13 @@ func desiredRouterDeployment(ci *operatorv1.IngressController, config *Config, i
 		env = append(env, corev1.EnvVar{
 			Name:  RouterMutualTLSHeaderFilter,
 			Value: "false",
+		})
+	}
+
+	if v, err := strconv.ParseBool(unsupportedConfigOverrides.DisableH2Upgrade); err == nil && v {
+		env = append(env, corev1.EnvVar{
+			Name:  RouterDisableH2UpgradeEnvName,
+			Value: "true",
 		})
 	}
 
