@@ -43,11 +43,20 @@ func TLSGroupToCurveID(group configv1.TLSGroup) (tls.CurveID, bool) {
 
 // TLSConfigFromProfile builds a *tls.Config from the given TLSProfileSpec.
 // Cipher names in the spec are expected to use OpenSSL naming (the format
-// used in the configv1.TLSProfileSpec.Ciphers field).  Groups that cannot
-// be mapped to a Go CurveID are skipped (with a warning on log) so that the
-// operator does not fail when the API advertises groups the runtime does
-// not yet support. Callers should bind resource context on log (for example
-// with WithValues) so skipped-group warnings identify the related object.
+// used in the configv1.TLSProfileSpec.Ciphers field).
+//
+// When Ciphers is omitted (empty), SecureTLSConfig applies the library-go
+// default cipher suites. When Ciphers is nonempty, only the supported
+// intersection is kept. If that intersection is empty, this function returns
+// an error instead of letting SecureTLSConfig silently reinsert defaults —
+// otherwise an administrator's explicit custom list could be replaced with
+// suites they did not request (see openshift/cluster-ingress-operator#1693).
+//
+// Groups that cannot be mapped to a Go CurveID are skipped (with a warning on
+// log) so that the operator does not fail when the API advertises groups the
+// runtime does not yet support. Callers should bind resource context on log
+// (for example with WithValues) so skipped-group warnings identify the related
+// object.
 func TLSConfigFromProfile(log logr.Logger, spec *configv1.TLSProfileSpec) (*tls.Config, error) {
 	if spec == nil {
 		return crypto.SecureTLSConfig(&tls.Config{}), nil
@@ -65,6 +74,9 @@ func TLSConfigFromProfile(log logr.Logger, spec *configv1.TLSProfileSpec) (*tls.
 				continue
 			}
 			suites = append(suites, id)
+		}
+		if len(suites) == 0 {
+			return nil, fmt.Errorf("custom TLS profile ciphers %v produced no supported cipher suites", spec.Ciphers)
 		}
 		cfg.CipherSuites = suites
 	}
