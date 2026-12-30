@@ -49,6 +49,7 @@ func New(mgr manager.Manager, config Config) (controller.Controller, error) {
 		cache:        operatorCache,
 		config:       config,
 		fieldIndexer: mgr.GetFieldIndexer(),
+		runnables:    mgr,
 	}
 	c, err := controller.New(controllerName, mgr, controller.Options{
 		Reconciler:              reconciler,
@@ -210,6 +211,12 @@ type Config struct {
 	DependentControllers []controller.Controller
 }
 
+// runnableAdder is the subset of manager.Manager used to start dependent
+// controllers.  It exists so that unit tests can substitute a fake.
+type runnableAdder interface {
+	Add(manager.Runnable) error
+}
+
 // reconciler reconciles gatewayclasses.
 type reconciler struct {
 	config Config
@@ -220,7 +227,17 @@ type reconciler struct {
 	fieldIndexer        client.FieldIndexer
 	mu                  sync.Mutex
 	gatewayClassIndexed bool
-	controllersStarted  bool
+	// controllersStarted is set once all dependent controllers have been
+	// added to the manager (which then starts them).
+	controllersStarted bool
+
+	// runnables is used to hand dependent controllers to the manager; see
+	// ensureDependentControllers.
+	runnables runnableAdder
+	// dependentControllersAdded counts how many of
+	// config.DependentControllers have been added to runnables, so that a
+	// partial failure is retried without adding any controller twice.
+	dependentControllersAdded int
 
 	// dependentsBlockedLogged tracks whether we have already logged that
 	// dependent controllers are blocked, so that steady-state reconciles
@@ -483,13 +500,17 @@ func (r *reconciler) ensureManagedResources(ctx context.Context) error {
 // ensureDependentControllers creates the required Gateway API field indexes.
 // gatewayClassIndexed records successful registrations, so later
 // reconciles retry only unset registrations after a partial failure.
-// Dependent controllers start exactly once after the index is registered.
+// After the index is registered, each dependent controller is added to the
+// manager exactly once, and the manager starts it.
 func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.controllersStarted {
 		return nil
+	}
+	if r.runnables == nil {
+		return fmt.Errorf("cannot start dependent controllers: no manager configured")
 	}
 
 	if !r.gatewayClassIndexed {
@@ -509,13 +530,27 @@ func (r *reconciler) ensureDependentControllers(ctx context.Context) error {
 		}
 		r.gatewayClassIndexed = true
 	}
-	for i := range r.config.DependentControllers {
-		c := &r.config.DependentControllers[i]
-		go func() {
-			if err := (*c).Start(ctx); err != nil {
-				log.Error(err, "cannot start controller")
-			}
-		}()
+
+	// Hand the dependent controllers to the manager rather than starting
+	// them in fire-and-forget goroutines.  A controller's Start() is
+	// one-shot: if any of its sources fails to sync within
+	// CacheSyncTimeout (for example because the operator lacks RBAC to
+	// watch a resource), Start() returns an error, the controller's
+	// workers are never launched, and the controller cannot be started
+	// again.  Logging that error left the controller dead for the
+	// lifetime of the process while its work queue kept growing.  The
+	// manager instead treats the error as fatal, so the operator exits
+	// and is restarted with a fresh cache.  This recovers from transient
+	// failures, such as the operator being upgraded before the RBAC it
+	// needs has been applied; a persistent failure makes the operator
+	// crash-loop, which is surfaced by alerting rather than going
+	// unnoticed.  The manager also waits for these controllers on
+	// shutdown.
+	for i := r.dependentControllersAdded; i < len(r.config.DependentControllers); i++ {
+		if err := r.runnables.Add(r.config.DependentControllers[i]); err != nil {
+			return fmt.Errorf("failed to add dependent controller %d: %w", i, err)
+		}
+		r.dependentControllersAdded = i + 1
 	}
 
 	r.controllersStarted = true
