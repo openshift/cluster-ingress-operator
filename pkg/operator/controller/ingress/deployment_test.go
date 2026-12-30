@@ -1124,6 +1124,259 @@ func TestDesiredRouterDeploymentSpecHAProxyVersion(t *testing.T) {
 	}
 }
 
+func TestDesiredRouterDeploymentResources(t *testing.T) {
+	var (
+		cpu500m     = resource.MustParse("500m")
+		cpu1        = resource.MustParse("1")
+		memory512Mi = resource.MustParse("512Mi")
+		storage1Gi  = resource.MustParse("1Gi")
+	)
+
+	defaultRouterResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("25m"),
+			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		},
+	}
+	defaultHAProxyResources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+	}
+
+	testCases := map[string]struct {
+		resources       operatorv1.IngressControllerResources
+		expectedRouter  corev1.ResourceRequirements
+		expectedHAProxy corev1.ResourceRequirements
+	}{
+		"defaults when unset": {
+			expectedRouter:  defaultRouterResources,
+			expectedHAProxy: defaultHAProxyResources,
+		},
+		"defaults when lists are empty": {
+			resources: operatorv1.IngressControllerResources{
+				Router:  []operatorv1.IngressControllerContainerResource{},
+				HAProxy: []operatorv1.IngressControllerContainerResource{},
+			},
+			expectedRouter:  defaultRouterResources,
+			expectedHAProxy: defaultHAProxyResources,
+		},
+		"router request only keeps default memory request": {
+			resources: operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{
+					{Name: "cpu", Request: &cpu500m},
+				},
+			},
+			expectedRouter: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    cpu500m,
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				},
+			},
+			expectedHAProxy: defaultHAProxyResources,
+		},
+		"haproxy limit only becomes both limit and request": {
+			resources: operatorv1.IngressControllerResources{
+				HAProxy: []operatorv1.IngressControllerContainerResource{
+					{Name: "memory", Limit: &memory512Mi},
+				},
+			},
+			expectedRouter: defaultRouterResources,
+			expectedHAProxy: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("100m"),
+					corev1.ResourceMemory: memory512Mi,
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceMemory: memory512Mi,
+				},
+			},
+		},
+		"request and limit": {
+			resources: operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{
+					{Name: "cpu", Request: &cpu500m, Limit: &cpu1},
+				},
+			},
+			expectedRouter: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    cpu500m,
+					corev1.ResourceMemory: resource.MustParse("64Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU: cpu1,
+				},
+			},
+			expectedHAProxy: defaultHAProxyResources,
+		},
+		"extra resource keeps cpu and memory defaults": {
+			resources: operatorv1.IngressControllerResources{
+				HAProxy: []operatorv1.IngressControllerContainerResource{
+					{Name: "ephemeral-storage", Request: &storage1Gi, Limit: &storage1Gi},
+				},
+			},
+			expectedRouter: defaultRouterResources,
+			expectedHAProxy: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:              resource.MustParse("100m"),
+					corev1.ResourceMemory:           resource.MustParse("256Mi"),
+					corev1.ResourceEphemeralStorage: storage1Gi,
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceEphemeralStorage: storage1Gi,
+				},
+			},
+		},
+	}
+
+	defaultHash := func() string {
+		ic, ingressConfig, infraConfig, apiConfig, networkConfig, proxyNeeded, clusterProxyConfig := getRouterDeploymentComponents(t)
+		deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
+		require.NoError(t, err)
+		return deploymentHash(deployment)
+	}()
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			ic, ingressConfig, infraConfig, apiConfig, networkConfig, proxyNeeded, clusterProxyConfig := getRouterDeploymentComponents(t)
+			ic.Spec.Resources = tc.resources
+
+			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
+			require.NoError(t, err)
+
+			containers := deployment.Spec.Template.Spec.Containers
+			require.Len(t, containers, 1)
+			require.Equal(t, tc.expectedRouter, containers[0].Resources, "router container resources")
+
+			initContainers := deployment.Spec.Template.Spec.InitContainers
+			require.Len(t, initContainers, 2)
+			require.Equal(t, tc.expectedHAProxy, initContainers[1].Resources, "haproxy container resources")
+
+			expectedHashChanged := len(tc.resources.Router) != 0 || len(tc.resources.HAProxy) != 0
+			require.Equal(t, expectedHashChanged, deploymentHash(deployment) != defaultHash, "deployment hash changed")
+		})
+	}
+}
+
+// deploymentHashForResources returns the deployment and template hashes of a
+// router deployment with the given spec.resources overrides applied.
+func deploymentHashForResources(t *testing.T, resources operatorv1.IngressControllerResources) (string, string) {
+	t.Helper()
+
+	ic, ingressConfig, infraConfig, apiConfig, networkConfig, proxyNeeded, clusterProxyConfig := getRouterDeploymentComponents(t)
+	ic.Spec.Resources = resources
+	deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
+	require.NoError(t, err)
+	return deploymentHash(deployment), deploymentTemplateHash(deployment)
+}
+
+func TestDeploymentHashCanonicalResources(t *testing.T) {
+	t.Run("cpu 500m and 0.5 hash the same", func(t *testing.T) {
+		routerCPU := func(q resource.Quantity) operatorv1.IngressControllerResources {
+			return operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "cpu", Request: &q}},
+			}
+		}
+		hash500m, template500m := deploymentHashForResources(t, routerCPU(resource.MustParse("500m")))
+		hashHalf, templateHalf := deploymentHashForResources(t, routerCPU(resource.MustParse("0.5")))
+		require.Equal(t, hash500m, hashHalf, "500m vs 0.5 should hash the same")
+		require.Equal(t, template500m, templateHalf)
+
+		hash600m, _ := deploymentHashForResources(t, routerCPU(resource.MustParse("600m")))
+		require.NotEqual(t, hash500m, hash600m, "different quantity should change hash")
+	})
+
+	t.Run("memory 512Mi and 0.5Gi hash the same", func(t *testing.T) {
+		haproxyMemory := func(q resource.Quantity) operatorv1.IngressControllerResources {
+			return operatorv1.IngressControllerResources{
+				HAProxy: []operatorv1.IngressControllerContainerResource{{Name: "memory", Limit: &q}},
+			}
+		}
+		hash512Mi, template512Mi := deploymentHashForResources(t, haproxyMemory(resource.MustParse("512Mi")))
+		hashHalfGi, templateHalfGi := deploymentHashForResources(t, haproxyMemory(resource.MustParse("0.5Gi")))
+		require.Equal(t, hash512Mi, hashHalfGi)
+		require.Equal(t, template512Mi, templateHalfGi)
+	})
+
+	t.Run("memory 64Mi and 67108864 hash the same", func(t *testing.T) {
+		routerMemory := func(q resource.Quantity) operatorv1.IngressControllerResources {
+			return operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "memory", Request: &q}},
+			}
+		}
+		hash64Mi, template64Mi := deploymentHashForResources(t, routerMemory(resource.MustParse("64Mi")))
+		hashDecimal, templateDecimal := deploymentHashForResources(t, routerMemory(resource.MustParse("67108864")))
+		require.Equal(t, hash64Mi, hashDecimal, "64Mi vs 67108864 should hash the same")
+		require.Equal(t, template64Mi, templateDecimal)
+	})
+
+	t.Run("cpu 0.5m and 1m hash the same", func(t *testing.T) {
+		// The API server re-serializes 0.5m as 1m: consumers derive
+		// milli-values, which round sub-milli quantities up.
+		routerCPU := func(q resource.Quantity) operatorv1.IngressControllerResources {
+			return operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "cpu", Request: &q}},
+			}
+		}
+		hashHalfMilli, templateHalfMilli := deploymentHashForResources(t, routerCPU(resource.MustParse("0.5m")))
+		hash1m, template1m := deploymentHashForResources(t, routerCPU(resource.MustParse("1m")))
+		require.Equal(t, hashHalfMilli, hash1m, "0.5m vs 1m should hash the same")
+		require.Equal(t, templateHalfMilli, template1m)
+	})
+}
+
+// TestDesiredRouterDeploymentCombinedRequests verifies that the summed
+// requests of the router pod's containers are rejected when they exceed the
+// maximum quantity consumers can represent: the scheduler adds the
+// restartable haproxy sidecar's requests to the router container's, and a sum
+// that wraps around negative skips the corresponding fit check.
+func TestDesiredRouterDeploymentCombinedRequests(t *testing.T) {
+	request := func(value string) *resource.Quantity {
+		q := resource.MustParse(value)
+		return &q
+	}
+	testCases := []struct {
+		name          string
+		resources     operatorv1.IngressControllerResources
+		expectedError string
+	}{
+		{
+			name: "router cpu that sums with the haproxy default to the maximum",
+			resources: operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "cpu", Request: request("9223372036854775707m")}},
+			},
+		},
+		{
+			name: "router cpu at the maximum overflows when the haproxy default is added",
+			resources: operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "cpu", Request: request("9223372036854775807m")}},
+			},
+			expectedError: `ingresscontroller "default" has invalid resource requests: the combined cpu request of the pod's containers exceeds the maximum supported quantity "9223372036854775807m"`,
+		},
+		{
+			name: "router memory at the maximum overflows when the haproxy default is added",
+			resources: operatorv1.IngressControllerResources{
+				Router: []operatorv1.IngressControllerContainerResource{{Name: "memory", Request: request("9223372036854775807")}},
+			},
+			expectedError: `ingresscontroller "default" has invalid resource requests: the combined memory request of the pod's containers exceeds the maximum supported quantity "9223372036854775807"`,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ic, ingressConfig, infraConfig, apiConfig, networkConfig, proxyNeeded, clusterProxyConfig := getRouterDeploymentComponents(t)
+			ic.Spec.Resources = tc.resources
+			deployment, err := desiredRouterDeployment(ic, &Config{IngressControllerImage: ingressControllerImage}, ingressConfig, infraConfig, apiConfig, networkConfig, nil, proxyNeeded, false, nil, clusterProxyConfig)
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, deployment)
+		})
+	}
+}
+
 func TestDesiredRouterDeploymentSpecAndNetwork(t *testing.T) {
 	ic, ingressConfig, infraConfig, apiConfig, networkConfig, proxyNeeded, clusterProxyConfig := getRouterDeploymentComponents(t)
 
@@ -2091,6 +2344,49 @@ func TestDesiredRouterDeploymentQAT(t *testing.T) {
 			assert.False(t, changed, "stored deployment should not differ from the desired one")
 		})
 	}
+}
+
+// TestDesiredRouterDeploymentQATAndResources verifies the precedence when
+// qatCryptoLimit and spec.resources both configure qat.intel.com/cy for the
+// haproxy container: spec.resources sets the device count, and qatCryptoLimit
+// keeps enabling the engine.
+func TestDesiredRouterDeploymentQATAndResources(t *testing.T) {
+	qat2 := resource.MustParse("2")
+	ic, ingressConfig, infraConfig, apiConfig, networkConfig, _, clusterProxyConfig := getRouterDeploymentComponents(t)
+	ic.Spec.UnsupportedConfigOverrides = runtime.RawExtension{
+		Raw: []byte(`{"qatCryptoLimit":"4"}`),
+	}
+	ic.Spec.HAProxyVersion = haproxyVersion34
+	ic.Spec.Resources = operatorv1.IngressControllerResources{
+		HAProxy: []operatorv1.IngressControllerContainerResource{{
+			Name:    string(QATCryptoResourceName),
+			Request: &qat2,
+			// Extended resources cannot be overcommitted, so the limit
+			// matches the request.
+			Limit: &qat2,
+		}},
+	}
+
+	deploymentConfig := &Config{
+		IngressControllerImage: ingressControllerImage,
+		HAProxyImages: map[operatorv1.HAProxyVersion]string{
+			haproxyVersion34: "quay.io/openshift/haproxy:3.4",
+		},
+		DefaultHAProxyVersion:      haproxyVersion34,
+		FeatureMultiHAProxyEnabled: true,
+	}
+
+	deployment, err := desiredRouterDeployment(ic, deploymentConfig, ingressConfig, infraConfig, apiConfig, networkConfig, nil, false, false, nil, clusterProxyConfig)
+	require.NoError(t, err)
+
+	haproxyResources := deployment.Spec.Template.Spec.InitContainers[1].Resources
+	if requests, found := haproxyResources.Requests[QATCryptoResourceName]; assert.True(t, found, "missing %s in haproxy requests", QATCryptoResourceName) {
+		assert.Equal(t, int64(2), requests.Value(), "spec.resources should set the %s count", QATCryptoResourceName)
+	}
+	if limits, found := haproxyResources.Limits[QATCryptoResourceName]; assert.True(t, found, "missing %s in haproxy limits", QATCryptoResourceName) {
+		assert.Equal(t, int64(2), limits.Value(), "spec.resources should set the %s limit", QATCryptoResourceName)
+	}
+	assert.NoError(t, checkDeploymentEnvironment(t, deployment, []envData{{RouterQAT, true, "true"}}))
 }
 
 func checkContainerPort(t *testing.T, d *appsv1.Deployment, portName string, port int32) {
