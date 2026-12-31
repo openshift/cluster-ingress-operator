@@ -1,6 +1,6 @@
-# cluster-ingress-operator OTE Test Extension — Gateway API, LB Security Groups & Ingress QE Tests
+# cluster-ingress-operator OTE Test Extension — Gateway API, LB Security Groups, Canary Node Placement & Ingress QE Tests
 
-All 57 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, and ported Ingress QE coverage, including cloud load-balancer, TLS, HAProxy tuning, and Gateway API QE tests, split across eight test files.
+All 64 test cases cover Gateway API CRD lifecycle, AWS NLB security group management, canary node placement tolerations, and ported Ingress QE coverage, including cloud load-balancer, TLS, HAProxy tuning, and Gateway API QE tests, split across nine test files.
 
 **Migration scope:** The Gateway API QE migration adds only the three cases
 in `qe/gatewayapicontroller.go` on top of 54 pre-existing tests, bringing the
@@ -14,6 +14,7 @@ cases.
 |------|-------|-------------|
 | `gatewayapi.go` | 5 | Gateway API CRD lifecycle tests (installation, deletion protection, update protection) |
 | `lb_security_groups.go` | 5 | AWS NLB security group management tests (managed, unmanaged, reconciliation) |
+| `canary_node_placement.go` | 7 | Canary node placement tolerations applied, replaced, cleared, and plumbed verbatim on the canary daemonset; empty, invalid, and rejected writes; positive and negative feature-gate coverage, plus HyperShift guest check |
 | `qe/ingress_operator.go` | 14 | IngressController lifecycle, router deployment, routing, and certificate tests |
 | `qe/ingress.go` | 13 | Ingress-to-Route conversion, subdomain and shard routing, service recovery, capability, destination-CA, and label propagation |
 | `qe/cloud_load_balancer.go` | 5 | Default endpoint publishing and AWS/Azure load-balancer configuration tests |
@@ -31,7 +32,7 @@ feature-gate tag. The families are disjoint, and together they cover every test:
 | `gateway-api/*` | `[OCPFeatureGate:GatewayAPI]` | 5 |
 | `lb-security-groups/*` | `[OCPFeatureGate:IngressControllerLBSecurityGroupsAWS]` | 5 |
 | `ingress-operator/*` | `[OTP]` | 47 |
-| `ingress/*` | everything (all component families combined) | 57 |
+| `ingress/*` | everything (all component families combined) | 64 |
 
 The three Gateway API QE cases in `qe/gatewayapicontroller.go` belong to
 `ingress-operator/*`, not the CRD-only `gateway-api/*` family. OCP-81976
@@ -41,6 +42,23 @@ platform and capability restrictions are documented in
 [`qe/README.md`](qe/README.md#support-matrix). All three cases are enabled on
 HyperShift cloud clusters and private clusters; OCP-81976 still requires the
 `ImageRegistry` capability.
+
+The five gate-enabled canary specs are `[Serial]` and run in
+`ingress/serial` (and `openshift/conformance/serial` through its parent);
+the gate-disabled spec has no `[Serial]` tag and runs in
+`ingress/parallel` (`openshift/conformance/parallel`); the HyperShift
+guest spec also runs in `ingress/parallel` and only on
+`topology=External` clusters. They mutate the singleton
+`spec.canary.nodePlacement.tolerations` on
+`ingresses.operator.openshift.io/cluster` — the Serial guard prevents
+parallel `MergeFrom` clobber and dirty `DeferCleanup` restore — and all
+are `Informing` until they build a reliability record. Five run only on
+gate-enabled clusters (e.g. TechPreview jobs), one only on gate-disabled
+clusters (Default jobs), and one only on HyperShift hosted guests, so
+together they cover the feature-gated behavior every way. All skip where
+the CRD or daemonset is absent or unreachable (e.g. on HyperShift hosted
+clusters the CRD and operator live on the management cluster and are not
+exposed to the guest kubeconfig, while routers still run on guest nodes).
 
 ### gateway-api/parallel
 Gateway API CRD tests (5) — non-Serial, non-Disruptive, non-Slow. Read-only/DryRun, fully independent.
@@ -146,6 +164,21 @@ For the three explicit Gateway API QE test names, see
 ./bin/cluster-ingress-operator-tests-ext run-test "[sig-network-edge][OCPFeatureGate:IngressControllerLBSecurityGroupsAWS][Feature:Router][apigroup:operator.openshift.io] AWS NLB security groups set directly on the LoadBalancer service (unmanaged) preserves a security groups annotation and reconciles once the spec matches [Suite:openshift/conformance/parallel]"
 ```
 
+### Run Only canary_node_placement.go Tests
+
+The six specs gate themselves at runtime, so all can be listed on any cluster;
+each skips unless the feature gate matches its half of the coverage:
+
+```bash
+./bin/cluster-ingress-operator-tests-ext run-test --max-concurrency=1 \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled are applied to the canary daemonset, replaced when the list changes, and removed when spec.canary is cleared [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled are plumbed to the canary daemonset unmodified for boundary-case values [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled with empty or omitted key, operator, value, or effect are rejected by the API [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled with invalid values or malformed containers are rejected by the API [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled leave the ingress operator available and reconciling when the API rejects a write [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]" \
+  -n "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate disabled leave the canary daemonset unchanged [Suite:openshift/conformance/parallel]"
+```
+
 ### Run a Single Test
 
 ```bash
@@ -190,7 +223,7 @@ The Gateway API CRD tests carry the `[OCPFeatureGate:GatewayAPI]` tag and only r
 - Gateway API suite: 2-5 minutes
 - LB Security Groups suite: 10-15 minutes (NLB provisioning)
 - QE ingress suite (`ingress-operator/all`, `--max-concurrency=1`): 40-70 minutes
-- All 57 tests: 60-95 minutes
+- All 63 tests: 70-110 minutes
 
 ## Files
 
@@ -204,6 +237,7 @@ tests-extension/
 │   ├── aws_util.go                         # AWS EC2 helper functions
 │   ├── gatewayapi.go                       # 5 Gateway API CRD test implementations
 │   ├── lb_security_groups.go               # 5 LB security groups test implementations
+│   ├── canary_node_placement.go            # 6 canary node placement tolerations test implementations
 │   ├── README.md                           # This file
 │   └── qe/
 │       ├── ingress_operator.go             # 14 ingress operator test implementations

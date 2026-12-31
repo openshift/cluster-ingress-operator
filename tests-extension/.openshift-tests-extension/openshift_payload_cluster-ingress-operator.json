@@ -1,5 +1,124 @@
 [
   {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled are applied to the canary daemonset, replaced when the list changes, and removed when spec.canary is cleared [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:59",
+      "test/canary_node_placement.go:60"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled are plumbed to the canary daemonset unmodified for boundary-case values [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:59",
+      "test/canary_node_placement.go:118"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled with empty or omitted key, operator, value, or effect are rejected by the API [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:59",
+      "test/canary_node_placement.go:151"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled with invalid values or malformed containers are rejected by the API [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:59",
+      "test/canary_node_placement.go:189"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate enabled leave the ingress operator available and reconciling when the API rejects a write [Serial] [OCPFeatureGate:IngressCanaryNodePlacement] [Suite:openshift/conformance/serial]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:59",
+      "test/canary_node_placement.go:261"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on HyperShift hosted clusters (guest API) leave the guest canary daemonset unchanged when the management-only canary API is not exposed [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:306",
+      "test/canary_node_placement.go:307"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
+    "name": "[sig-network-edge][Feature:Router][apigroup:operator.openshift.io] Canary node placement tolerations on clusters with the IngressCanaryNodePlacement feature gate disabled leave the canary daemonset unchanged [Suite:openshift/conformance/parallel]",
+    "labels": {
+      "informing": {}
+    },
+    "resources": {
+      "isolation": {}
+    },
+    "source": "openshift:payload:cluster-ingress-operator",
+    "codeLocations": [
+      "test/canary_node_placement.go:57",
+      "test/canary_node_placement.go:376",
+      "test/canary_node_placement.go:377"
+    ],
+    "lifecycle": "informing",
+    "environmentSelector": {}
+  },
+  {
     "name": "[sig-network][OCPFeatureGate:GatewayAPI][Feature:Router][apigroup:gateway.networking.k8s.io] Verify Gateway API CRDs and ensure required CRDs should already be installed [Suite:openshift/conformance/parallel]",
     "labels": {},
     "resources": {
