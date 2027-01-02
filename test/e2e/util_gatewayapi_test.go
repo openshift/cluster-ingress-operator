@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +43,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -2740,71 +2740,198 @@ func createBackendTLSPolicy(t *testing.T, ns *corev1.Namespace) {
 	t.Logf("successfully created and retrieved BackendTLSPolicy %s/%s", retrieved.Namespace, retrieved.Name)
 }
 
-func buildReferenceGrantUnstructured(name, namespace, version string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "gateway.networking.k8s.io/" + version,
-			"kind":       "ReferenceGrant",
-			"metadata": map[string]interface{}{
-				"name":      name,
-				"namespace": namespace,
-			},
-			"spec": map[string]interface{}{
-				"from": []interface{}{
-					map[string]interface{}{
-						"group":     "gateway.networking.k8s.io",
-						"kind":      "HTTPRoute",
-						"namespace": namespace,
-					},
+// buildTCPGatewayWithListener builds a Gateway with a TCP listener on the given
+// port and a dummy HTTP listener with a hostname so DNS is available for testing the TCPRoute.
+func buildTCPGatewayWithListener(name, namespace, gcName, hostname string, port gatewayapiv1.PortNumber) *gatewayapiv1.Gateway {
+	fromNamespace := gatewayapiv1.FromNamespaces(allNamespaces)
+	allowedRoutes := gatewayapiv1.AllowedRoutes{
+		Namespaces: &gatewayapiv1.RouteNamespaces{From: &fromNamespace},
+	}
+	return &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayapiv1.GatewaySpec{
+			GatewayClassName: gatewayapiv1.ObjectName(gcName),
+			Listeners: []gatewayapiv1.Listener{
+				{
+					Name:     "http",
+					Hostname: ptr.To(gatewayapiv1.Hostname(hostname)),
+					Port:     80,
+					Protocol: gatewayapiv1.HTTPProtocolType,
 				},
-				"to": []interface{}{
-					map[string]interface{}{
-						"group": "",
-						"kind":  "Service",
-					},
+				{
+					Name:          "tcp",
+					Port:          port,
+					Protocol:      gatewayapiv1.TCPProtocolType,
+					AllowedRoutes: &allowedRoutes,
 				},
 			},
 		},
 	}
 }
 
-// referenceGrantStorageVersion returns the storage version of the ReferenceGrant
-// CRD so we can build unstructured objects with the correct apiVersion rather
-// than hardcoding v1beta1, which may change as the API graduates.
-func referenceGrantStorageVersion(t *testing.T) string {
-	t.Helper()
-	crd := &apiextensionsv1.CustomResourceDefinition{}
-	require.NoError(t, kclient.Get(t.Context(),
-		types.NamespacedName{Name: "referencegrants.gateway.networking.k8s.io"}, crd),
-		"failed to get ReferenceGrant CRD")
-	for _, v := range crd.Spec.Versions {
-		if v.Storage {
-			return v.Name
-		}
+// buildTCPRoute builds a typed TCPRoute that attaches to the given gateway and
+// forwards to a Service backend.
+func buildTCPRoute(name, namespace, gatewayName, gatewayNamespace, backendName, backendNamespace string, backendPort int32) *gatewayapiv1.TCPRoute {
+	gwNS := gatewayapiv1.Namespace(gatewayNamespace)
+	backendNS := gatewayapiv1.Namespace(backendNamespace)
+	return &gatewayapiv1.TCPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: gatewayapiv1.TCPRouteSpec{
+			CommonRouteSpec: gatewayapiv1.CommonRouteSpec{
+				ParentRefs: []gatewayapiv1.ParentReference{{
+					Name:      gatewayapiv1.ObjectName(gatewayName),
+					Namespace: &gwNS,
+				}},
+			},
+			Rules: []gatewayapiv1.TCPRouteRule{{
+				BackendRefs: []gatewayapiv1.BackendRef{{
+					BackendObjectReference: gatewayapiv1.BackendObjectReference{
+						Name:      gatewayapiv1.ObjectName(backendName),
+						Namespace: &backendNS,
+						Port:      ptr.To(gatewayapiv1.PortNumber(backendPort)),
+					},
+				}},
+			}},
+		},
 	}
-	return "v1beta1"
 }
 
-// createReferenceGrant creates a ReferenceGrant using unstructured objects (since
-// the Go type lives in v1beta1 which is not vendored) and verifies it can be
-// retrieved from the API server. The version is determined dynamically from the
-// CRD to avoid hardcoding v1beta1 across a Gateway API upgrade.
+// assertTCPRouteCondition polls until the named TCPRoute has the expected
+// condition on the given parent gateway, or until the timeout elapses.
+func assertTCPRouteCondition(t *testing.T, routeNN, gwNN types.NamespacedName, condType string, condStatus metav1.ConditionStatus, reason string) {
+	t.Helper()
+	const timeout = 3 * time.Minute
+	route := &gatewayapiv1.TCPRoute{}
+	if err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		if err := kclient.Get(ctx, routeNN, route); err != nil {
+			t.Logf("failed to get TCPRoute %v: %v; retrying...", routeNN, err)
+			return false, nil
+		}
+		if len(route.Status.Parents) == 0 {
+			t.Logf("TCPRoute %v: no parent status for gateway %v yet", routeNN, gwNN)
+			return false, nil
+		}
+		for _, p := range route.Status.Parents {
+			if string(p.ParentRef.Name) != gwNN.Name {
+				continue
+			}
+			// Per Gateway API spec, an omitted namespace defaults to the route's
+			// own namespace, not the gateway's namespace.
+			parentNS := routeNN.Namespace
+			if p.ParentRef.Namespace != nil {
+				parentNS = string(*p.ParentRef.Namespace)
+			}
+			if parentNS != gwNN.Namespace {
+				continue
+			}
+			c := meta.FindStatusCondition(p.Conditions, condType)
+			if c == nil {
+				t.Logf("TCPRoute %v: parent %v has no %q condition yet", routeNN, gwNN, condType)
+				return false, nil
+			}
+			if c.ObservedGeneration != route.Generation {
+				t.Logf("TCPRoute %v: condition %q observedGeneration %d != generation %d; retrying...", routeNN, condType, c.ObservedGeneration, route.Generation)
+				return false, nil
+			}
+			if c.Status != condStatus {
+				t.Logf("TCPRoute %v: condition %q is %v (want %v), reason=%q", routeNN, condType, c.Status, condStatus, c.Reason)
+				return false, nil
+			}
+			if reason != "" && c.Reason != reason {
+				t.Logf("TCPRoute %v: condition %q has reason %q (want %q)", routeNN, condType, c.Reason, reason)
+				return false, nil
+			}
+			t.Logf("TCPRoute %v: successfully reached condition %q=%v", routeNN, condType, condStatus)
+			return true, nil
+		}
+		t.Logf("TCPRoute %v: no matching parent for gateway %v in status", routeNN, gwNN)
+		return false, nil
+	}); err != nil {
+		t.Logf("Last observed TCPRoute:\n%s", util.ToYaml(route))
+		t.Fatalf("TCPRoute %v did not reach condition %q=%v (reason=%q) within %v: %v", routeNN, condType, condStatus, reason, timeout, err)
+	}
+}
+
+// assertTCPEchoTraffic dials the gateway hostname on the given port and
+// verifies that the socat echo backend returns an HTTP/1.0 200 response,
+// proving traffic flows end-to-end through the TCPRoute.
+func assertTCPEchoTraffic(t *testing.T, address string, port int, timeout time.Duration) {
+	t.Helper()
+	assertDNSResolution(t, address)
+	addr := net.JoinHostPort(address, strconv.Itoa(port))
+	expected := "HTTP/1.0 200"
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if err := wait.PollUntilContextTimeout(t.Context(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			t.Logf("TCP dial %s: %v; retrying...", addr, err)
+			return false, nil
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Logf("TCP SetDeadline %s: %v; retrying...", addr, err)
+			return false, nil
+		}
+		if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\n\r\n"); err != nil {
+			t.Logf("TCP write to %s failed with error: %v; retrying...", addr, err)
+			return false, nil
+		}
+		response, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			t.Logf("TCP read from %s failed with error: %v; retrying...", addr, err)
+			return false, nil
+		}
+		if !strings.HasPrefix(response, expected) {
+			t.Logf("expected TCP response %q, but got %q from %s; retrying...", expected, response, addr)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		t.Errorf("TCP traffic through gateway %s did not succeed within %v: %v", addr, timeout, err)
+	}
+}
+
+// buildReferenceGrant builds a ReferenceGrant in backendNamespace that permits
+// routes of the given kind from routeNamespace to reference Services in backendNamespace.
+func buildReferenceGrant(name, routeNamespace string, routeKind gatewayapiv1.Kind, backendNamespace string) *gatewayapiv1.ReferenceGrant {
+	return &gatewayapiv1.ReferenceGrant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: backendNamespace,
+		},
+		Spec: gatewayapiv1.ReferenceGrantSpec{
+			From: []gatewayapiv1.ReferenceGrantFrom{{
+				Group:     gatewayapiv1.GroupName,
+				Kind:      routeKind,
+				Namespace: gatewayapiv1.Namespace(routeNamespace),
+			}},
+			To: []gatewayapiv1.ReferenceGrantTo{{
+				Group: "",
+				Kind:  "Service",
+			}},
+		},
+	}
+}
+
+// createReferenceGrant creates a ReferenceGrant and verifies it can be
+// retrieved from the API server. This validates the CRD schema is functional
+// without requiring an active controller to reconcile the grant.
 func createReferenceGrant(t *testing.T, ns *corev1.Namespace) {
 	t.Helper()
 	ctx := t.Context()
 
-	version := referenceGrantStorageVersion(t)
-	refGrant := buildReferenceGrantUnstructured("test-referencegrant", ns.Name, version)
+	refGrant := buildReferenceGrant("test-referencegrant", ns.Name, "HTTPRoute", ns.Name)
 	require.NoError(t, createWithRetryOnError(t, ctx, refGrant, DefaultRetryTimeout), "failed to create ReferenceGrant")
 
-	retrieved := &unstructured.Unstructured{}
-	retrieved.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "gateway.networking.k8s.io",
-		Version: version,
-		Kind:    "ReferenceGrant",
-	})
+	retrieved := &gatewayapiv1.ReferenceGrant{}
 	require.NoError(t, kclient.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: "test-referencegrant"}, retrieved), "failed to get created ReferenceGrant")
-	t.Logf("successfully created and retrieved ReferenceGrant %s/%s", retrieved.GetNamespace(), retrieved.GetName())
+	t.Logf("successfully created and retrieved ReferenceGrant %s/%s", retrieved.Namespace, retrieved.Name)
 }
 
 // assertManagedGatewayClassProfiles verifies enabled profiles and Sail ConfigMap defaults without creating Gateways.
